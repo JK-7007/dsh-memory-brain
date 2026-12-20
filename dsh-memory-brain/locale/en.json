@@ -1,0 +1,10 @@
+{
+  "meta": {
+    "title": "Memory atlas",
+    "description": "Explore the map, timeline, orbits and mood history. Desktop mode shows only desktop memories. In dual mode, click the title to switch to the configured QQ conversation. Desktop management tools remain in the console."
+  },
+  "panel": {
+    "title": "Memory atlas",
+    "subtitle": "Explore connected memories for the current identity, open records, and browse mood history or orbits."
+  }
+}
