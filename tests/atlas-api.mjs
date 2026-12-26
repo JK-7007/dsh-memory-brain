@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdirSync,readFileSync,writeFileSync,realpathSync} from 'node:fs'
 import {join,dirname} from 'node:path'
 import {zstdCompressSync} from 'node:zlib'
+import {runInNewContext} from 'node:vm'
 
 // 017 atlas regression. Synthetic records only; isolate owns every runtime path.
 assert.equal(baseline,false)
@@ -11,11 +12,11 @@ assert.equal(store.ROOT,join(home,'memory-brain'))
 const {apply,dispose}=await mod('index')
 const {readTrace}=await mod('orbit/trace')
 const traceLib=await mod('orbit/trace')
-const {historyPath}=await mod('orbit/heart-history')
+const {historyPath,recordChatSample}=await mod('orbit/heart-history')
 const {DRIVES}=await mod('orbit/heart')
 const {headerOrigin}=await mod('orbit/session-origin')
 const {modelMemory}=await mod('orbit/model-memory')
-const {atlasId}=await mod('orbit/atlas')
+const {atlasId,atlasPayload}=await mod('orbit/atlas')
 const ENTRY=URL;
 const {sessionBinding}=await mod('orbit/chat-map')
 
@@ -132,9 +133,10 @@ async function fetchAtlas(query,{route='atlas',method='GET',rawMode}={}){
   if (rawMode==='prefix'||rawMode==='non-owner'||rawMode==='traversal') {
     const res={headers:{},setHeader(k,v){this.headers[k.toLowerCase()]=v},end(text){this.body=text}}
     const req={method,url:full,headers:{}}
-    h.httpAdmit(r=>r===req?{peer:{principal:{kind:'owner'}}}:null)
+    const peer={principal:{kind:'owner'}}
+    h.httpAdmit(r=>r===req?{peer}:null)
     if (rawMode==='traversal') assert.equal(h.http.get('/api/orbit').auth,'required')
-    await h.http.get('/api/orbit').handler(req,res,rawMode==='non-owner'?null:{principal:{kind:'owner'}})
+    await h.http.get('/api/orbit').handler(req,res,rawMode==='non-owner'?null:peer)
     response=new Response(res.body,{status:res.statusCode,headers:res.headers})
   } else {
     // The shared Fetch channel authenticates the owner before invoking this route.
@@ -147,13 +149,18 @@ async function fetchAtlas(query,{route='atlas',method='GET',rawMode}={}){
 const view=(v,trace=false)=>'view='+v+(trace?'&trace=1':'')
 async function ok(q,expected,extra={}){
   const r=await fetchAtlas(q,extra);assert.equal(r.status,200,`${q}: ${r.body}`)
-  assert.equal(r.json.ok,true);assert.equal(r.json.version,'0.1.7');assert.equal(r.json.mode,expected.mode)
+  assert.equal(r.json.ok,true);assert.equal(r.json.version,'0.1.9');assert.equal(r.json.mode,expected.mode)
+  assert.match(r.json.generation,/^[a-f0-9]{32}$/)
+  assert.match(r.json.contentStamp,/^[a-f0-9]{32}$/)
   assert.equal(r.json.view,expected.view);assert.equal(r.json.name,expected.name)
   assert.ok(Number.isFinite(r.json.now)&&Math.abs(r.json.now-Date.now())<60000)
   if (expected.trace) {
-    assert.deepEqual(Object.keys(r.json).sort(),['events','mode','name','now','ok','version','view'].sort(),'trace exports no rows/samples/archiveCount');assert.ok(Array.isArray(r.json.events));checkEvents(r.json,expected.events??r.json.events)
+    assert.deepEqual(Object.keys(r.json).sort(),['contentStamp','events','generation','mode','name','now','ok','version','view'].sort(),'trace exports no rows/samples/archiveCount');assert.ok(Array.isArray(r.json.events));checkEvents(r.json,expected.events??r.json.events)
   } else {
-    assert.deepEqual(Object.keys(r.json).sort(),['archiveCount','events','mode','name','now','ok','rows','samples','version','view'].sort());checkEvents(r.json,r.json.events)
+    const scopeFields=expected.view==='qq'?['sampleScope']:[]
+    if(expected.view==='qq')assert.equal(r.json.sampleScope,'chat-session-v1')
+    assert.deepEqual(Object.keys(r.json).sort(),['archiveCount','contentStamp','events','failureCount','generation','mode','name','now','ok','rows','samples','version','view',...scopeFields].sort());checkEvents(r.json,r.json.events)
+    assert.equal(r.json.failureCount,0,'no failures are synthesized from chat text')
     assert.ok(Array.isArray(r.json.rows)&&Array.isArray(r.json.events)&&Array.isArray(r.json.samples))
     assert.equal(typeof r.json.archiveCount,'number');assert.ok(Number.isSafeInteger(r.json.archiveCount)&&r.json.archiveCount>=0)
   }
@@ -205,7 +212,11 @@ for(const scope of ['self','her']) for(const [at,drives] of sampleRows[scope])
 function samplesBelong(payload,scope,noRows){
   checkDrives(payload)
   if (noRows) {assert.equal(payload.samples.length,0);return}
-  if (!payload.samples.length) return // empty history is allowed; when present it must be the right heart
+  if (scope==='her') {
+    assert.deepEqual(payload.samples,has(payload,G)?[groupHeart]:has(payload,P)?[privateHeart]:[], 'only explicitly partitioned samples')
+    return
+  }
+  assert.ok(payload.samples.length,'desktop history remains available')
   const allowed=new Set(sampleRows[scope].map(([at,drives])=>JSON.stringify({at,drives})))
   for(const s of payload.samples) assert.ok(allowed.has(JSON.stringify({at:s.at,drives:s.drives})),'heart sample must match '+scope)
   for(const [at] of sampleRows[scope==='self'?'her':'self']) assert.ok(!payload.samples.some(s=>s.at===at),'opposite heart leaked')
@@ -235,6 +246,18 @@ for(const rawMode of [undefined,'prefix']){
   assert.equal(byId(r,S.id).anchorAt,aging,'retrieval does not move the lifecycle anchor')
 }
 assert.equal(byId(await ok('view=desktop',D_EXPECT),S.id).zone,'dissipating')
+for(const suffix of ['','&trace=1']) {
+  const req={url:'/api/orbit/atlas?view=desktop'+suffix,method:'GET',headers:{}}
+  const peer={principal:{kind:'owner'}},res={setHeader(){},end(value){this.body=value}}
+  let admits=0
+  h.httpAdmit(r=>r===req && ++admits===1 ? {peer} : null)
+  await h.http.get('/api/orbit').handler(req,res,peer)
+  assert.equal(admits,2); assert.equal(res.statusCode,403);assert.deepEqual(JSON.parse(res.body),{ok:false,error:'owner required'})
+  for(const [opts,status] of [[{signal:AbortSignal.abort()},403],[{headers:{'x-memory-generation':'0'.repeat(32)}},409]]){
+    const response=await h.routes.get('/api/orbit/atlas').fetch(new Request('http://localhost'+req.url,opts))
+    assert.equal(response.status,status);assert.doesNotMatch(await response.text(),/rows|samples|events|generation|ATLAS-/)
+  }
+}
 await denied('view=qq',403)
 await denied('view=qq&trace=1',403)
 await denied('view=desktop&scope=her&view=qq',400)
@@ -291,6 +314,13 @@ for(const [atlasDesktopName,atlasQQName,shownDesktop,shownQQ] of [
 
 // 3) Explicit dual: desktop reads only desktop; QQ reads only the configured group.
 start({atlasMode:'dual',atlasChatKey:group,atlasDesktopName:'我这一端',atlasQQName:'她那一端'})
+assert.deepEqual((await ok('view=qq',{mode:'dual',view:'qq',name:'她那一端'})).samples,[], 'ignore unpartitioned history')
+const groupHeart={at:now-120000,drives:Object.fromEntries(DRIVES.map(k=>[k,61]))}
+const privateHeart={at:now-130000,drives:Object.fromEntries(DRIVES.map(k=>[k,73]))}
+for(const s of [desk,unknown,mismatch,stray]) assert.equal(recordChatSample(s,groupHeart,groupHeart.at),false)
+assert.equal(recordChatSample(mapped,groupHeart,groupHeart.at),true)
+assert.equal(recordChatSample(mapped,groupHeart,groupHeart.at+1),false)
+assert.equal(recordChatSample(otherPrivate,privateHeart,privateHeart.at),true)
 const d=await ok('view=desktop',{mode:'dual',view:'desktop',name:'我这一端'})
 const g=await ok('view=qq',{mode:'dual',view:'qq',name:'她那一端'})
 checkRows(d,[rid(D.id),rid(S.id)]);checkRows(g,[rid(G.id),rid(SD.id)]);samplesBelong(d,'self');samplesBelong(g,'her')
@@ -325,6 +355,7 @@ for(const round of [{sid:mapped.id,scope:'self',chatKey:'',turn:207,at:now-80,id
 const td=await ok('view=desktop&trace=1',{mode:'dual',view:'desktop',name:'我这一端',trace:true})
 const tg=await ok('view=qq&trace=1',{mode:'dual',view:'qq',name:'她那一端',trace:true})
 checkEvents(td,traceOf('self',{origin:'desktop'}));checkEvents(tg,traceOf('her',{chatKey:group,origin:'qq'}))
+assert.equal(tg.generation,g.generation);assert.equal(td.generation,d.generation);assert.notEqual(d.generation,g.generation)
 assert.ok(tg.events.some(e=>e.ids.includes(rid(G.id))),'configured group event visible')
 for(const forbidden of [MISSING.id,P.id,H.id,F.id,O.id]) {
   assert.equal(td.events.some(e=>e.ids.includes(rid(forbidden))),false,'desktop trace leaked '+forbidden)
@@ -371,6 +402,7 @@ assert.equal(has(p,G),false);assert.equal(has(p,D),false);assert.equal(has(p,SD)
 await stop()
 start({atlasMode:'dual',atlasChatKey:group})
 const g2=await ok('view=qq',{mode:'dual',view:'qq',name:QQ_DEFAULT})
+assert.notEqual(p.generation,g2.generation,'same display name must not reuse another chat snapshot')
 checkRows(g2,[rid(G.id),rid(SD.id)]);samplesBelong(g2,'her')
 assert.equal(has(g2,P),false);assert.equal(has(g2,H),false)
 await stop()
@@ -422,9 +454,15 @@ start({atlasMode:'dual',atlasChatKey:group})
 const healthy=await ok('view=qq',{mode:'dual',view:'qq',name:QQ_DEFAULT})
 writeFileSync(mapPath,JSON.stringify({...mapping,[mapped.id]:privateTwo,[otherPrivate.id]:group}))
 const swapped=await ok('view=qq',{mode:'dual',view:'qq',name:QQ_DEFAULT})
+assert.notEqual(swapped.generation,healthy.generation,'live map change invalidates previous view')
+const ledger=h.routes.get('/api/orbit/failures')
+const guarded=stamp=>ledger.fetch(new Request('http://localhost/api/orbit/failures?view=qq',{headers:{'x-memory-generation':stamp}}))
+const stale=await guarded(healthy.generation);assert.equal(stale.status,409);assert.deepEqual(await stale.json(),{ok:false,code:'viewChanged'})
+const fresh=await guarded(swapped.generation);assert.equal(fresh.status,200);assert.equal((await fresh.json()).generation,swapped.generation)
 assert.equal(has(swapped,G),false,'a row from privateTwo must not be served under the group view')
 assert.equal(has(swapped,P),false,'privateTwo binding cannot inject its own row into selected group')
 assert.deepEqual(ids(swapped),[],'atom.chatKey and live binding must both match the selected group')
+assert.deepEqual(swapped.samples,[],'no new or old chat samples after reassignment')
 const sd=await ok('view=desktop',{mode:'dual',view:'desktop',name:DESK_DEFAULT});checkRows(sd,[rid(D.id),rid(S.id)])
 writeFileSync(mapPath,JSON.stringify(mapping))
 assert.equal((await ok('view=qq',{mode:'dual',view:'qq',name:QQ_DEFAULT})).rows.length,2)
@@ -439,6 +477,156 @@ assert.equal(pinned.zone,'safe');assert.equal(pinned.level,0)
 const liveG=await ok('view=qq',{mode:'dual',view:'qq',name:QQ_DEFAULT})
 assert.equal(byId(liveG,G.id).pin,false);assert.equal(byId(liveG,SD.id).pin,false)
 assert.equal(byId(liveG,G.id).text,modelMemory(store.getAtom(G.id),liveG.now).text)
+// 9) Same viewer, different projection: checks must cover even untraced results.
+const config=atlasSettings({atlasMode:'dual',atlasChatKey:group})
+const readAt=(view,trace=false,when=now+10000)=>{
+  const r=atlasPayload(config,view,{trace,now:when})
+  assert.equal(r.status,200)
+  return r.body
+}
+const beforeD=readAt('desktop'), beforeG=readAt('qq')
+assert.equal(beforeD.contentStamp,readAt('desktop',true,now+20000).contentStamp)
+assert.equal(beforeG.contentStamp,readAt('qq',true).contentStamp)
+assert.notEqual(beforeG.contentStamp,beforeD.contentStamp)
+assert.ok(store.updateAtom(P.id,{text:'另一端的修订'}));assert.ok(store.saveNow())
+assert.equal(beforeD.contentStamp,readAt('desktop',true).contentStamp)
+assert.equal(beforeG.contentStamp,readAt('qq',true).contentStamp)
+const freshId='atlas-no-hit'
+assert.ok(store.insertAtom(atom(freshId,'LOCAL','self')));assert.ok(store.saveNow())
+const inserted=readAt('desktop')
+assert.notEqual(inserted.contentStamp,beforeD.contentStamp)
+assert.ok(!inserted.events.some(e=>e.ids.includes(rid(freshId))))
+assert.ok(store.updateAtom(freshId,{text:'从来没有命中过的详情'}));assert.ok(store.saveNow())
+const changed=readAt('desktop',true)
+assert.equal(changed.generation,beforeD.generation)
+assert.notEqual(changed.contentStamp,inserted.contentStamp)
+assert.equal(changed.contentStamp,readAt('desktop').contentStamp)
+assert.ok(!JSON.stringify(changed).includes('从来没有命中过的详情'))
+const older=readAt('desktop',true,now+100*day)
+assert.notEqual(older.contentStamp,changed.contentStamp)
+assert.equal(older.contentStamp,readAt('desktop',false,now+100*day).contentStamp)
+assert.ok(store.forgetAtom(freshId));assert.ok(store.saveNow())
+assert.equal(readAt('desktop',true).contentStamp,beforeD.contentStamp)
+assert.ok(store.forgetAtom(G.id));assert.ok(store.saveNow())
+const emptyG=readAt('qq',true)
+assert.equal(emptyG.generation,beforeG.generation)
+assert.notEqual(emptyG.contentStamp,beforeG.contentStamp)
+assert.equal(emptyG.contentStamp,readAt('qq').contentStamp)
+assert.ok(!emptyG.events.some(e=>e.ids.includes(rid(G.id))))
+assert.equal(readAt('desktop',true).contentStamp,beforeD.contentStamp)
+
+// 10) A locator is not a permission. Read the current full projection again
+// and require an exact edit revision, separately from the atlas snapshot.
+const graphWatch=async()=>{
+  const r=await fetchAtlas('scope=self&watch=1',{route:'graph'})
+  assert.equal(r.status,200)
+  assert.deepEqual(Object.keys(r.json).sort(),['ok','scope','watch'])
+  assert.ok(r.json.watch.length>0 && r.json.watch.every(tag=>/^[a-f0-9]{32}$/.test(tag)))
+  return r.json.watch
+}
+const atEntry=readAt('desktop')
+const sourceQuery=(id,s=atEntry)=>'scope=self&locate='+atlasId(id)+'&generation='+s.generation+'&contentStamp='+s.contentStamp
+const target=await fetchAtlas(sourceQuery(D.id),{route:'node'})
+assert.equal(target.status,200)
+assert.deepEqual(Object.keys(target.json).sort(),['editRevision','id','ok'])
+assert.equal(target.json.id,D.id)
+for(const id of [G.id,P.id,H.id,O.id,S.id,F.id,freshId])assert.equal((await fetchAtlas(sourceQuery(id),{route:'node'})).status,404)
+for(const extra of ['&at=0','&preview=1','&scope=self','&id='+D.id,'&view=qq'])assert.equal((await fetchAtlas(sourceQuery(D.id)+extra,{route:'node'})).status,400)
+const getDetail=(q='')=>fetchAtlas('scope=self&id='+D.id+q,{route:'node'})
+const rev=target.json.editRevision
+assert.equal((await getDetail('&revision='+rev)).json.node.editRevision,rev)
+assert.equal((await getDetail('&at=0')).json.node.editRevision,undefined)
+const oldWatch=await graphWatch()
+const oldNode=(await getDetail()).json.node
+assert.ok(oldWatch.includes(oldNode.watchTag))
+assert.equal(oldNode.raw,D.raw)
+const forecast=(await fetchAtlas('scope=self&at=34&watch=1',{route:'graph'})).json
+const future=(await getDetail('&at=34')).json.node
+assert.equal(future.level,1);assert.equal(future.raw,'')
+assert.notEqual(future.watchTag,oldNode.watchTag)
+assert.ok(forecast.watch.includes(oldNode.watchTag) && forecast.watch.includes(future.watchTag))
+assert.ok(store.touchAtom(D.id));assert.ok(store.saveNow())
+assert.deepEqual(await graphWatch(),oldWatch)
+assert.equal((await getDetail()).json.node.editRevision,rev)
+const submitted={id:D.id,expectedRevision:rev,text:'经核对的修改',title:'核对稿'}
+const sendEdit=async body=>{
+  const r=await h.routes.get('/api/orbit/edit').fetch(new Request('http://localhost/api/orbit/edit?scope=self',{
+    method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}))
+  return {status:r.status,...await r.json()}
+}
+const busy=store.withStoreFileLock(store.STORE_PATH+'.lock',()=>store.commitEditIfCurrent(D.id,{text:'不该进入队列'},()=>true))
+assert.deepEqual(busy,{ok:false,error:'busy'})
+assert.equal(store.saveNow(),false)
+assert.equal(store.getAtom(D.id).text,D.text)
+assert.equal((await sendEdit({...submitted,text:'文'.repeat(4001)})).status,400)
+const won=await sendEdit(submitted)
+assert.equal(won.status,200);assert.equal(won.ok,true);assert.notEqual(won.node.editRevision,rev)
+assert.equal(store.getPersistedAtom(D.id).text,submitted.text)
+assert.equal((await getDetail('&revision='+rev)).status,409)
+assert.notDeepEqual(await graphWatch(),oldWatch)
+assert.equal((await fetchAtlas(sourceQuery(D.id),{route:'node'})).status,409)
+assert.equal((await sendEdit({...submitted,text:'冲突稿'})).status,409)
+assert.equal(store.getPersistedAtom(D.id).text,submitted.text)
+assert.equal((await getDetail()).json.node.raw,'')
+assert.equal(store.commitEditIfCurrent(D.id,{text:'撤回后不得覆盖'},()=>false).error,'conflict')
+assert.equal(store.saveNow(),false);assert.equal(store.getAtom(D.id).text,submitted.text)
+
+// Exercise isolated predicates against actual graph+detail responses. No DOM,
+// component factories, UI mocks or network are involved in this test.
+{
+const cjs=readFileSync(join(root,'dsh-memory-brain/lib/client.js'),'utf8')
+const a=cjs.indexOf('function validManagerWatch('), b=cjs.indexOf('function ManagerGate(',a)
+assert.ok(a>0&&b>a)
+const pure=runInNewContext(cjs.slice(a,b)+'\n'+cjs.split('\n').find(x=>x.startsWith('function validGeneration('))+
+  '\n;({managerAccepts,managerCanKeep,managerOwnSave,recordChanges,recordLocator,recordSourceText,sourceLabel})',{mcText:k=>k},{timeout:1000})
+const scene=(tags,...rows)=>({watch:new Set(tags),atomById:new Map(rows.map(r=>[r.id,r]))})
+const currentWatch=await graphWatch(), currentNode=(await getDetail()).json.node
+const s1=scene(oldWatch,oldNode),s2=scene(currentWatch,currentNode)
+const receipt={before:oldNode.watchTag,after:currentNode.watchTag}
+assert.ok(pure.managerOwnSave(oldWatch,currentWatch,receipt))
+for(const r of [null,{}, {before:receipt.after,after:receipt.before}])assert.equal(pure.managerOwnSave(oldWatch,currentWatch,r),false)
+assert.equal(pure.managerOwnSave([...oldWatch,'a'.repeat(32)],currentWatch,receipt),false)
+assert.equal(pure.managerAccepts(null,oldNode,D.id),false)
+assert.equal(pure.managerAccepts(s1,oldNode,D.id),true)
+assert.equal(pure.managerAccepts(s2,currentNode,D.id),true)
+for (const [snapshot,row] of [[s1,currentNode],[s2,oldNode],[scene(currentWatch),oldNode],
+  [s2,{...currentNode,scope:'her'}],[s2,{...currentNode,watchTag:undefined}],[scene(forecast.watch,future),oldNode]]) {
+  assert.equal(pure.managerAccepts(snapshot,row,D.id),false)
+}
+assert.match(cjs,/if \(!open \|\| !scopedScene\) return[\s\S]{0,1200}\/node\?scope=/)
+assert.match(cjs,/expected\.tags = data\.watch/)
+assert.doesNotMatch(cjs,/drawerScene/)
+assert.equal(pure.recordSourceText(oldNode,false),D.raw)
+for(const n of [currentNode,future,{...oldNode,scope:'her'},{...oldNode,forgotten:true},{...oldNode,editedAt:123}]) assert.equal(pure.recordSourceText(n,false),'')
+assert.equal(pure.recordSourceText(oldNode,true),'')
+assert.equal(pure.sourceLabel({full:true,sourceKind:'raw'}),'留存原话')
+assert.equal(pure.sourceLabel({full:true,sourceKind:'edited'}),'recordEdited')
+assert.equal(pure.sourceLabel({full:true}),'recordBody')
+assert.equal(pure.sourceLabel({full:false,level:1}),'摘要')
+const weight=atom('atlas-weight-only','WEIGHT','self')
+const promise=atom('atlas-promise','PROMISE','self','',{kind:'promise',what:'保留原约定'})
+for(const row of [weight,promise])assert.ok(store.insertAtom(row))
+assert.ok(store.saveNow())
+const readNode=async id=>(await fetchAtlas('scope=self&id='+id,{route:'node'})).json.node
+const pre=await readNode(weight.id), w1=await graphWatch()
+assert.equal(pure.managerCanKeep(currentWatch,w1),true)
+assert.equal((await sendEdit({id:weight.id,expectedRevision:pre.editRevision,text:pre.text})).error,'unchanged')
+const change=pure.recordChanges(pre,{...pre,importance:.71})
+assert.deepEqual({...change},{importance:.71})
+const weighted=await sendEdit({id:weight.id,expectedRevision:pre.editRevision,text:pre.text,title:pre.title,...change})
+assert.equal(weighted.status,200);assert.equal(weighted.node.raw,weight.raw);assert.equal(weighted.node.editedAt,0)
+assert.equal(weighted.node.importance,.71);assert.deepEqual(weighted.node.keywords,pre.keywords)
+assert.notEqual(weighted.node.editRevision,pre.editRevision)
+assert.equal((await sendEdit({id:weight.id,expectedRevision:pre.editRevision,text:'旧内容'})).status,409)
+assert.equal(pure.managerCanKeep(w1,await graphWatch()),false)
+assert.equal((await readNode(promise.id)).editRevision,undefined)
+assert.equal(pure.recordLocator(readAt('desktop'),{kind:'promise',sourceId:atlasId(promise.id),rawLevel:0},0),null)
+assert.equal((await fetchAtlas(sourceQuery(promise.id,readAt('desktop')),{route:'node'})).status,404)
+assert.equal((await sendEdit({id:promise.id,expectedRevision:rev,title:'另一份不一致的标题'})).error,'promise editor required')
+assert.equal(store.getPersistedAtom(promise.id).what,promise.what)
+assert.equal(store.getPersistedAtom(promise.id).title,promise.title)
+assert.equal(store.saveNow(),false)
+}
 await stop()
 
 console.log('PASS atlas-api: desktop/dual config reader, exact Fetch + prefix, owner gates, projection/degradation, trace partition, samples, bad map/config isolation; synthetic only')

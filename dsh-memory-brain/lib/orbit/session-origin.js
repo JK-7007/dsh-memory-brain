@@ -23,6 +23,7 @@ export function bindPresetRegistry(service) {
 }
 export function resetSessionOriginCache() { verified.clear() }
 export function verifiedOrigin(id) { return verified.get(id) ?? null }
+export function conflictingOrigin(id) { return verified.has(id) && !verified.get(id) }
 export function confirmOrigin(id, origin) {
   if (!id || !origin || (verified.has(id) && verified.get(id) !== origin)) {
     if (id) verified.set(id, null)

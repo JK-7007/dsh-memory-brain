@@ -17,7 +17,9 @@ export function cleanText(input, limit = 4000) {
   text = text.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
   text = text.replace(/^#{1,6}\s*/gm, '')
   text = text.replace(/^\s*[-*+]\s+/gm, '')
-  text = text.replace(/[*_~>|]+/g, ' ')
+  // '>' is Markdown only as a line prefix. Removing it in the middle of a
+  // threshold silently changes the assertion and breaks exact source checking.
+  text = text.replace(/^[ \t]{0,3}>+[ \t]+/gm, '').replace(/[*_~|]+/g, ' ')
   text = text.replace(/[ \t]+/g, ' ')
   text = text.replace(/\n{3,}/g, '\n\n')
   return text.trim().slice(0, limit)

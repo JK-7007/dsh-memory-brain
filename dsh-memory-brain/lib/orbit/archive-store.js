@@ -8,10 +8,10 @@ import { classifyArchiveRow } from './archive-classify.js'
 const digest = text => createHash('sha256').update(text).digest('hex')
 const encode = value => { const payload = JSON.stringify(value); return JSON.stringify({ payload, hash: digest(payload) }) }
 
-export function openArchivePartition(directory, source, { io = fs } = {}) {
+export function openArchivePartition(directory, source, { io = fs, binding } = {}) {
   if (!path.isAbsolute(directory) || typeof source !== 'string' || !source) throw new TypeError('explicit partition required')
   const file = path.join(directory, `${digest(source)}.json`)
-  const empty = () => ({ version: 1, source, cursor: -1, rows: [], cards: [] })
+  const empty = () => ({ version: 1, source, cursor: -1, rows: [], cards: [], ...(binding ? { binding } : {}) })
   function read() {
     let text
     try { text = io.readFileSync(file, 'utf8') } catch (error) { if (error.code === 'ENOENT') return empty(); throw error }
@@ -20,6 +20,10 @@ export function openArchivePartition(directory, source, { io = fs } = {}) {
     const state = JSON.parse(envelope.payload)
     if (state.version !== 1 || state.source !== source || !Number.isSafeInteger(state.cursor) || state.cursor < -1 ||
         !Array.isArray(state.rows) || !Array.isArray(state.cards)) throw Error('invalid archive snapshot')
+    // Pre-018 partitions may have accepted a caller-supplied source without
+    // checking session identity. Do not promote them by appending a new row.
+    if (binding && (state.binding?.kind !== binding.kind || state.binding.sessionId !== binding.sessionId ||
+        state.binding.from !== binding.from)) throw Error('archive binding requires review')
     return state
   }
   function replace(text) {
@@ -43,6 +47,10 @@ export function openArchivePartition(directory, source, { io = fs } = {}) {
       ids.add(row.id)
       return result
     })
+    // Never persist a prefix ending inside a turn on an unknown disposition or gap.
+    if (events.length && batch.cursor < events[events.length - 1].seq) {
+      return { status: 'unconfirmed', cursor: state.cursor }
+    }
     const next = encode({ ...state, cursor: batch.cursor, rows: [...state.rows, ...batch.rows],
       cards: [...state.cards, ...batch.rows.map(classifyArchiveRow).filter(Boolean)] })
     // Keep replace and readback synchronous within this single writer. Every retry

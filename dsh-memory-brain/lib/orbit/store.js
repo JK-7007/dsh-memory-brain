@@ -1,10 +1,11 @@
 /**
  * 记忆星的仓库：一条记忆 = 一颗行星（atom），落盘在 ~/.dsh/memory-brain/orbit.json。
- * 原始对话流水另存 journal/<sessionId>.jsonl，一条一行，方便回放与重建。
+ * 历史 journal/<sessionId>.jsonl 保留只读，调试流水单独存储，默认关闭。
  *
  * 写盘是「脏了就延时合并写」，不阻塞对话；崩溃最多丢最后几百毫秒。
  */
-import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, appendFileSync, statSync, linkSync, unlinkSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, statSync, linkSync, unlinkSync } from 'node:fs'
+import { appendDebugJournal } from './debug-journal.js'
 import { isDeepStrictEqual } from 'node:util'
 import { memoryDataDir } from './portable.js'
 import { join } from 'node:path'
@@ -137,7 +138,6 @@ function installSnapshot(snapshot, revision) {
 function ensureDirs() {
   try {
     mkdirSync(ROOT, { recursive: true })
-    mkdirSync(JOURNAL_DIR, { recursive: true })
     mkdirSync(RAW_DIR, { recursive: true })
     mkdirSync(join(RAW_DIR,'v16'), { recursive: true })
   } catch {}
@@ -323,8 +323,12 @@ function archiveRaw(id, body) {
 }
 
 export function saveNow({ allowIdle = false } = {}) {
+  return flushSnapshot(allowIdle, null)
+}
+
+function flushSnapshot(allowIdle, transaction) {
   state.lockBusy = false
-  if (!state.pending.length) return allowIdle
+  if (!transaction && !state.pending.length) return allowIdle
   ensureDirs()
   const tmp = `${STORE_PATH}.${process.pid}-${randomUUID()}.tmp`
   const staging = tmp + '.lock'
@@ -343,6 +347,9 @@ export function saveNow({ allowIdle = false } = {}) {
     const beforeAtoms = structuredClone(snapshot.atoms), beforeRels = structuredClone(snapshot.relations)
     // 将当前进程排队的操作依序重放在最新磁盘版本上，而不是整库或整颗星覆盖。
     for (const operation of state.pending) operation(snapshot)
+    // A user edit is never an optimistic queue item. A failed compare, a busy
+    // lock or a failed replace must not leave an edit for a future timer.
+    if (transaction && !transaction(snapshot, revision)) return false
     for (const [id, atom] of snapshot.removed) preserveRaw(atom, oldAtoms.get(id), true)
     const payload = {
       ...snapshot.payload,
@@ -394,7 +401,7 @@ export function rollupSourceRevision(atom) {
 }
 
 // 旧汇总只在读取层隔离，不删除记录。新版也要逐层检验还在同一颗星的原始来源。
-function isVisibleAtom(atom) {
+function isVisibleAtom(atom, atoms = state.atoms) {
   if (!atom || atom.kind === 'exchange' || atom.id.startsWith('exchange:')) return false
   if ((atom.kind === 'diary' && atom.source?.origin === 'diary')
     || (atom.kind === 'memory' && atom.source?.origin === 'memory-file')) return scopeOfAtom(atom) !== null
@@ -408,17 +415,17 @@ function isVisibleAtom(atom) {
     || !atom.id.startsWith(`${recap ? 'recap' : 'know'}:${scope}:`)
     || !Array.isArray(from) || !from.length || !Array.isArray(revisions) || from.length !== revisions.length) return false
   return from.every((id, index) => {
-    const item = state.atoms.get(id)
+    const item = atoms.get(id)
     return item && !item.forgotten && scopeOfAtom(item) === scope && chatKeyOfAtom(item) === chatKeyOfAtom(atom)
       && item.kind === (recap ? 'diary' : 'recap')
-      && (recap || (item.id.startsWith('recap:') && isVisibleAtom(item)))
+      && (recap || (item.id.startsWith('recap:') && isVisibleAtom(item, atoms)))
       && rollupSourceRevision(item) === revisions[index]
   })
 }
 
 export function listAtoms() {
   load()
-  return [...state.atoms.values()].filter(isVisibleAtom)
+  return [...state.atoms.values()].filter(atom => isVisibleAtom(atom))
 }
 
 export function getAtom(id) {
@@ -431,6 +438,13 @@ export function getAtom(id) {
 export function isRemoved(id) {
   load()
   return state.tombstones.has(String(id))
+}
+
+// Side indexes must not confuse an unavailable main snapshot with a fresh one.
+export function sourceSnapshot() {
+  load()
+  if (state.diskRevision === null) throw Error('unavailable-source-snapshot')
+  return { atoms: new Map([...state.atoms].filter(([,a]) => isVisibleAtom(a))), removed: new Set(state.tombstones) }
 }
 
 // A write acknowledgement must not read the optimistic in-memory queue.
@@ -643,6 +657,35 @@ export function updateAtom(id, patch) {
   return queue((snapshot) => applyUpdate(snapshot, id, changes, now))
 }
 
+// Synchronous, one-shot edit with a lock-time predicate. Do not refresh the
+// in-memory copy here: the caller has just validated names against that copy.
+export function commitEditIfCurrent(id, patch, admit) {
+  const expected = state.diskRevision
+  if (!state.loaded || expected === null || typeof admit !== 'function') return {ok:false,error:'unavailable'}
+  const changes = structuredClone(patch)
+  let conflict = false, applied = null, changed = []
+  const committed = flushSnapshot(false, (snapshot, revision) => {
+    const entry = snapshot.atoms.get(id)
+    if (revision !== expected || !isVisibleAtom(entry, snapshot.atoms) || entry.forgotten || entry.kind==='promise' || admit(entry) !== true) {
+      conflict = true
+      return false
+    }
+    const before = structuredClone(entry)
+    if (Number.isFinite(changes.importance) && Object.keys(changes).length===1) {
+      // A weight is not a rewrite. Keep the raw source and its existing status.
+      entry.importance = Math.min(1,Math.max(0,changes.importance))
+      applied = entry
+    } else applied = applyUpdate(snapshot, id, changes, Math.max(Date.now(), entry.editedAt + 1))
+    changed = Object.keys(before).filter(k=>!isDeepStrictEqual(before[k],entry[k]))
+    return !!applied
+  })
+  if (!committed || !applied) return {ok:false,error:conflict?'conflict':state.lockBusy?'busy':'unconfirmed'}
+  const saved = getPersistedAtom(id)
+  if (!saved || saved.forgotten || (saved.editedAt ?? 0) !== applied.editedAt || changed.some(key=>
+    Object.hasOwn(saved,key)!==Object.hasOwn(applied,key) || !isDeepStrictEqual(saved[key],applied[key]))) return {ok:false,error:'unconfirmed'}
+  return {ok:true,atom:applied}
+}
+
 function applyUpdate(snapshot, id, patch, now) {
   const atom = snapshot.atoms.get(id)
   if (!atom) return null
@@ -695,14 +738,11 @@ function journalPath(sessionId) {
   return join(JOURNAL_DIR, safe + '.jsonl')
 }
 
-/** 追加一行原始流水（用户/助手/工具调用都进这里） */
-export function appendJournal(sessionId, record) {
-  ensureDirs()
-  try {
-    appendFileSync(journalPath(sessionId), JSON.stringify(record) + '\n', 'utf8')
-  } catch (error) {
-    console.warn('[memory-brain] 写 journal 失败：', error?.message ?? error)
-  }
+/** 旧签名保持可调用。新流水须显式打开，只记白名单元数据。 */
+export function appendJournal(sessionId, record, enabled = false) {
+  const result = appendDebugJournal(enabled,sessionId,record)
+  if (!result.ok) console.warn('[memory-brain] 调试流水未确认：',result.reason)
+  return result
 }
 
 /** 读某次会话的流水（最近 n 行） */

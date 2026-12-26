@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Memory atlas",
-    "description": "Explore the map, timeline, orbits and mood history. Desktop mode shows only desktop memories. In dual mode, click the title to switch to the configured QQ conversation. Desktop management tools remain in the console."
+    "description": "Resume a registered desktop project by name and check decisions against their sources. Open Failure review at the bottom right to inspect repeat incidents, log pitfalls and verify fixes. Dual mode adds a read-only view of a bound QQ conversation."
   },
   "panel": {
     "title": "Memory atlas",

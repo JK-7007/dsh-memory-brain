@@ -1,12 +1,12 @@
 /**
  * 记录全部对话：监听 host 的 session/event，把每一轮压成一颗新的记忆行星。
  *
- *   user/message + assistant/message → 写 journal/<sessionId>.jsonl（原始流水，一条一行）
+ *   user/message + assistant/message → 本轮缓冲，按需追加调试元数据，不追加原始流水
  *   turn/end                         → 压成 ep:<sessionId>:<turn> 这颗行星
  *
  * 顺手做「再巩固」：如果这一轮提到了某篇已入库文档的标题（≥8 字），那颗星就被点亮一次。
  */
-import { appendJournal, getAtom, insertAtom, listAtoms, touchAtom, ROOT } from './store.js'
+import { appendJournal, getAtom, insertAtom, listAtoms, touchAtom, ROOT, saveNow, getPersistedAtom } from './store.js'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { cleanText, gistOf, keywordsOf, titleOf } from './text.js'
@@ -14,13 +14,15 @@ import * as P from './params.js'
 import { touchSelfHeart } from './heart-self.js'
 import { SINGLE_IDENTITY, scopeOfRuntimeSession, chatKeyOfAtom, isChatScopedKind } from './scope.js'
 import { createTurnCollector } from './turn-capture.js'
+import { recordFailures, recordMaintenance } from './failures.js'
 import { shadowTurn } from './evidence.js'
+import { captureProjectEvidence } from './projects.js'
 import { dedupeInbound, inboundFromSnapshot, inboundLines, inboundProof, readSnapshot } from './inbound.js'
 import { chatKeyOfSession } from './chat-map.js'
 import { findEchoes } from './embed.js'
 import { modelMemory } from './model-memory.js'
 import { touchSelf } from './room.js'
-import { markTurnEnd, noteRecall, noteReply, noteTurnStart, setCurrentTurn, takePending } from './trace.js'
+import { markTurnEnd, trackRecall, noteReply, noteTurnStart, setCurrentTurn, takePending } from './trace.js'
 
 /**
  * 语义回声只更新热度，寿命锚点留给手动复习。
@@ -96,11 +98,6 @@ export function readContextUsage() {
 export function refreshTitles(atoms) {
   // 只缓存候选 ID；标题和当前资格在触发之前重新计算，旧缓存不会唤回灰烬。
   docTitles = atoms.filter((atom) => atom.kind === 'document').map((atom) => atom.id)
-}
-
-function trim(value, limit) {
-  const text = String(value ?? '')
-  return text.length > limit ? text.slice(0, limit) + '…' : text
 }
 
 function importanceOf(buffer, text) {
@@ -197,8 +194,7 @@ function relightMentioned(text, scope, sessionId = '') {
 }
 
 /**
- * 项目键：只认宿主会话头里的工作目录，不从正文或工具参数猜。
- * 同一工作目录下的会话算同一个项目；拿不到目录就不做证据索引。
+ * 旧工作区键：仅给失败归组、兼容旧的单会话证据。项目接续另用显式项目 ID。
  */
 export function projectKeyOfSession(session) {
   const cwd = session?.header?.cwd
@@ -206,7 +202,16 @@ export function projectKeyOfSession(session) {
   return cwd.replace(/[\\/]+$/, '').toLowerCase()
 }
 
-function handle(session, event, monitor) {
+function logIncidents(session, binding, result, linked) {
+  if (!result.buffer.incidents?.length) return
+  const viewer = binding === 'desktop' ? {scope:'self',chatKey:''} : {scope:'her',chatKey:binding}
+  const receipt = recordFailures(viewer,session.id,[{
+    turn:result.turn,incidents:result.buffer.incidents,linked,
+  }],projectKeyOfSession(session))
+  if (!receipt.ok) console.warn('[memory-brain] 失败记录未确认：',receipt.code)
+}
+
+function handle(session, event, monitor, config) {
   const scope = scopeOfRuntimeSession(session)
   if (!scope || !session?.id) { if (session?.id) collectors.delete(session.id); return }
   const sessionId = String(session.id)
@@ -227,7 +232,7 @@ function handle(session, event, monitor) {
       // 检索到的命中随时补进来；一直没检索到，就如实写「这一轮没有检索」。
       try {
         const key = noteTurnStart({ sessionId, scope, chatKey: chatKeyOfSession(sessionId) || '', turn, at: Number(event.time) || Date.now() })
-        if (scope === 'self') monitor?.begin(sessionId, key)
+        if (scope === 'self') monitor?.begin(sessionId, key,turn)
       } catch {}
       if (scope === 'her') {
         const chatKey = chatKeyOfSession(sessionId)
@@ -235,20 +240,34 @@ function handle(session, event, monitor) {
         // 只有提示词真的被接受（走到 turn/start）才领取，桌面不领取。
         const pending = takePending(chatKey)
         if (pending && Array.isArray(pending.ids) && pending.ids.length) {
-          noteRecall({ sessionId, scope, chatKey, turn, source: 'auto', ids: pending.ids, at: Number(event.time) || Date.now() })
+          trackRecall({ sessionId, scope, chatKey, turn, source: 'auto', ids: pending.ids, at: Number(event.time) || Date.now() })
         }
       }
     }
   }
   const result = collector.accept(event)
   const data = event?.data ?? {}
+  if (scope==='self' && event?.type==='user/message') monitor?.admitted?.(session,(data.message??data).source,event.seq)
+  if (scope==='self' && result) {
+    try {
+      const flag=config?.debugJournal
+      if ((flag?.get?.()??flag)===true) {
+        const t=['end','incidents'].includes(result.type)?'turn-end':result.type
+        const receipt=appendJournal(sessionId,{t,turn:result.turn,seq:event.seq,step:data.step,at:event.time,text:result.text,
+          name:data.name,args:t==='tool'?data.arguments:undefined,kind:data.reason?.kind},true)
+        if (!receipt.ok) recordMaintenance('journal','WRITE_FAILED')
+      }
+    } catch { console.warn('[memory-brain] 本次调试流水未写入') }
+  }
   if (scope === 'self' && event?.type === 'assistant/message') {
     try { rememberContextUsage(data.usage, data.message?.model) } catch {}
-    try { monitor?.usage(sessionId, data.usage, Number(event.time) || Date.now()) } catch {}
+    try { monitor?.usage(sessionId, data.usage, Number(event.time) || Date.now(),event.seq,data.turn) } catch {}
   }
-  if (!result) {
+  if (!result || result.type === 'incidents') {
     // Interrupted/failed turns are not captured as memories, but should stop the scan.
     if (event?.type === 'turn/end' && Number.isSafeInteger(data.turn)) {
+      if (scope==='self') monitor?.finish?.(sessionId,data.turn,false)
+      if (result) logIncidents(session,binding,result,false)
       markTurnEnd({ sessionId, scope, chatKey: chatKeyOfSession(sessionId) || '', turn: data.turn, at: Number(event.time) || Date.now() })
     }
     return
@@ -256,7 +275,9 @@ function handle(session, event, monitor) {
   const { type, turn, buffer, text } = result
   const time = Number(event.time) || Date.now()
   if (type === 'user' && scope === 'self') {
-    appendJournal(sessionId, { t: 'user', turn, seq: event.seq, at: time, text: trim(text, 2000) })
+    // Only accepted user events may select a project. Multiple subjects in one
+    // turn cannot safely confer one project on the whole episode.
+    try { buffer.projectId=monitor?.subject?.(session,buffer.user.join('\n')) || null } catch { buffer.projectId=null }
     try { touchSelfHeart(text, time) } catch {}
     try { touchSelf('在听主人说话', '👂') } catch {}
     try { reviveEchoes(text, sessionId, scope) } catch {}
@@ -264,13 +285,11 @@ function handle(session, event, monitor) {
     // 身份不在这里登记：桥接写 sessions.json 时已经同步好映射（session-chat.json）。
     // 正文里的【会话键】只当作提示词的一部分，绝不拿它定归属。
   } else if (type === 'assistant' && scope === 'self') {
-    appendJournal(sessionId, { t: 'assistant', turn, step: data.step, seq: event.seq, at: time, text: trim(text, 2000), usage: data.usage ?? null })
+    try { monitor?.answered?.(session,turn,time) } catch { recordMaintenance('capture','UNCONFIRMED_DELIVERY') }
     try { touchSelf('刚说完话', '💬') } catch {}
   } else if (type === 'tool' && scope === 'self') {
     try { touchSelf('在改东西', '🛠') } catch {}
-    appendJournal(sessionId, { t: 'tool', turn, name: String(data.name ?? ''), seq: event.seq, at: time, args: trim(data.arguments, 400) })
   } else if (type === 'end') {
-    if (scope === 'self') appendJournal(sessionId, { t: 'turn-end', turn, at: time, reason: data.reason ?? null })
     // 回复真的发出去之后，轨迹右端才允许点亮。检索发生了但没回复，那边保持不亮。
     // 桌面这一轮结束 = 回复已经交给界面，可以直接点亮；
     // QQ 那侧「模型跑完一轮」不等于消息真的发出去了（静默回合、外发失败都会结束一轮），
@@ -282,41 +301,72 @@ function handle(session, event, monitor) {
       if (scope === 'self' && !chatKey) noteReply({ sessionId, scope, chatKey: '', turn, at: time })
     } catch {}
     const episode = makeEpisode(sessionId, turn, buffer, time, scope)
-    if (episode && insertAtom(episode)) relightMentioned(episode.text, scope, sessionId)
+    const projectId=scope==='self' && buffer.projectId && monitor?.projectFor?.(session)===buffer.projectId ? buffer.projectId : null
+    if (scope==='self') monitor?.finish?.(sessionId,turn,!!episode)
+    if (episode && projectId) {
+      episode.source.projectId=projectId
+      // Record event locations, not another copy of message text. An assistant
+      // echo of a quote is never proof that it originated in the user span.
+      let start='主人说：'.length
+      episode.source.userSpans=buffer.user.map((line,i)=>{
+        const span={seq:buffer.userSeq?.[i]??null,start,length:line.length}
+        start+=line.length+1;return span
+      })
+    }
+    const created = episode && insertAtom(episode)
+    logIncidents(session,binding,result,!!episode)
+    if (created) relightMentioned(episode.text, scope, sessionId)
     if (scope !== 'self' || !episode) return
-    // 第 1 关旁路：默认关闭；只对 self 生效，且只写引用，不改主库与召回。
+    // Only an explicitly registered project enables the new evidence path.
+    // Commit the main source first: a pending/stale insert is not a witness.
     try {
-      const projectKey = projectKeyOfSession(session)
+      const projectKey = projectId || projectKeyOfSession(session)
+      if (!projectKey) return
+      if (projectId) {
+        if (!created) return
+        const stored=saveNow() && getPersistedAtom(episode.id)
+        if (!stored || stored.source?.projectId!==projectId || stored.text!==episode.text || stored.editedAt || stored.forgotten) {
+          recordMaintenance('capture','UNCONFIRMED_SOURCE');return
+        }
+      }
       // 证据要能指回宿主事件：每条消息带着自己的 seq、工具调用带着配对结果一起过去。
       // 不能只传「最后一条」的 seq，否则同回合前一句的定稿会被指到后一句上。
-      shadowTurn({
+      const input={
         sessionId,
         viewer: { scope, chatKey:'' },
         turn,
         scope,
         projectKey,
+        projectBound:!!projectId,
         userLines: buffer.user,
         assistantLines: buffer.assistant,
         userSeq: buffer.userSeq,
         assistantSeq: buffer.assistantSeq,
         calls: buffer.calls,
         time,
-      })
-    } catch {}
+      }
+      const receipt=projectId ? captureProjectEvidence(session,input) : shadowTurn(input)
+      if (projectId && (receipt?.skipped || receipt?.ok===false)) recordMaintenance('capture','EVIDENCE_FAILED')
+    } catch { if (projectId) recordMaintenance('capture','EVIDENCE_FAILED') }
   }
 }
 
 /**
  * 挂载采集。返回是否挂上 —— 监听器注册失败时插件其它功能照常工作。
  */
-export function attachCapture(ctx, monitor = null) {
+export function attachCapture(ctx, monitor = null, config = {}) {
   try {
+    ctx.effect(() => () => collectors.clear(), 'memory-brain: release turn buffers')
     ctx.on('session/event', (session, event) => {
       try {
-        handle(session, event, monitor)
+        handle(session, event, monitor, config)
       } catch (error) {
+        if (scopeOfRuntimeSession(session)==='self') recordMaintenance('capture')
         console.warn('[memory-brain] capture 处理事件失败：', error?.message ?? error)
       }
+    })
+    if (monitor?.claim) ctx.on('agent/inbox/claimed',payload=>{
+      try { monitor.claim(payload) } catch { /* no verified preview: wait for committed messages */ }
     })
     return true
   } catch (error) {

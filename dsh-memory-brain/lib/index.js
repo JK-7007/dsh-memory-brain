@@ -7,6 +7,7 @@
  * 数据层在 lib/orbit/*，按文件 mtime 动态 import —— 改公式不用重启，刷新页面即生效。
  */
 import { readFileSync, statSync } from 'node:fs'
+import { createHmac, randomBytes } from 'node:crypto'
 import { isAbsolute, join } from 'node:path'
 
 import * as engine from './orbit/engine.js'
@@ -22,7 +23,8 @@ import { nightlyBounds, runNightly } from './orbit/nightly.js'
 import { runExchangeRound } from './orbit/exchange-round.js'
 import { syncSeeds } from './orbit/seed.js'
 import { dayKeyOf, ensureDayDigest, listDigestDays, readDayDigest, atomsOfDay } from './orbit/digest.js'
-import { coreConfig, createMemoryCore, recallExcerpt } from './orbit/memory-core.js'
+import { coreConfig, createMemoryCore, estimate, recallExcerpt } from './orbit/memory-core.js'
+import { projectOperation, projectPlan } from './orbit/projects.js'
 import { chatKeyOfSession } from './orbit/chat-map.js'
 import { ensureDayIndex, listIndexDays, readDayIndex, searchIndex, buildDayIndex } from './orbit/event-index.js'
 import { listDocuments, listTopics, readDocument, saveDocument, searchDocuments, setDocumentShare, TOPIC_NAMES } from './orbit/knowledge.js'
@@ -30,16 +32,18 @@ import { readSelfHeart } from './orbit/heart-self.js'
 import { listPromises, putPromise, resolvePromise, removePromise } from './orbit/promise.js'
 import { recordSample, readHistory } from './orbit/heart-history.js'
 import { createHeldRecoveryDesktop } from './orbit/held-recovery-desktop.js'
-import { createProductionArchiveDesktop, hasGrant } from './orbit/archive-desktop-prod.js'
+import { createProductionArchiveDesktop } from './orbit/archive-desktop-prod.js'
+import { dispatchArchiveImport, archiveHttpStatus } from './orbit/archive-dispatch.js'
 import { scopeOfAtom, scopeOfSession, visibleTo, SCOPE_SELF, SCOPE_HER, SINGLE_IDENTITY, isChatKey } from './orbit/scope.js'
 import { configurePeople } from './orbit/people.js'
 import { memoryViewer } from './orbit/viewer.js'
 import { bindPresetRegistry } from './orbit/session-origin.js'
 import { modelMemory } from './orbit/model-memory.js'
-import { atlasPayload, atlasSettings } from './orbit/atlas.js'
+import { atlasGeneration, atlasId, atlasPayload, atlasSettings, atlasViewer } from './orbit/atlas.js'
+import { failureOperation, recordMaintenance } from './orbit/failures.js'
 import { rankMemories } from './orbit/recall-search.js'
 import { evidenceAnswer, evidenceRecallEnabled } from './orbit/evidence.js'
-import { currentTurn, noteRecall, readTrace, recallCountOf } from './orbit/trace.js'
+import { currentTurn, trackRecall, settleRecalls, readTrace, recallCountOf } from './orbit/trace.js'
 import { writePersonRecord, sanitizePersonPatch, linkPersonMentions as linkPeopleMentions } from './orbit/people.js'
 
 /** 当前轮次：由 capture 在 turn/start 写入；拿不到就不计（不按时间猜）。 */
@@ -79,7 +83,7 @@ import {
   ROOT,
   saveNow,
   touchAtom,
-  updateAtom,
+  commitEditIfCurrent,
   upsertAtom,
   upsertRelation,
 } from './orbit/store.js'
@@ -91,6 +95,30 @@ export const inject = ['webServer', 'tools', 'systemPrompt', 'connection']
 
 const PREFIX = '/api/orbit'
 const GRAPH_TEXT_LIMIT = 220
+const editSalt = randomBytes(32)
+const viewTag = value => createHmac('sha256',editSalt).update(JSON.stringify(value)).digest('hex').slice(0,32)
+function editRevision(atom) {
+  return viewTag(['edit-v1',atom.id,atom.scope,atom.session,atom.kind,atom.createdAt,atom.editedAt,
+    atom.title,atom.text,atom.impression,atom.importance,atom.aliases,atom.keywords,atom.gist,atom.editedAt ? '' : atom.raw])
+}
+
+// Opaque projection tags, not capabilities. Updates to usage counters alone,
+// or to a different identity, do not invalidate an in-progress edit.
+function managerRowTag(atom, level, archived) {
+  return viewTag(['row-v2',atom.id,atom.kind,atom.session,atom.createdAt,level,archived,
+    level === 0 ? editRevision(atom) : engine.simplify(atom,level),atom.status,atom.dueAt,atom.what,atom.note,
+    atom.to,atom.resolvedAt,atom.lastEffectiveUseAt])
+}
+function managerWatch(atoms, now) {
+  const full = new Set(), tags = []
+  for (const atom of atoms) {
+    const level = engine.readableLevelOf(atom,now)
+    if (level === 0) full.add(atom.id)
+    tags.push(managerRowTag(atom,level,engine.inArchive(atom,now)))
+  }
+  for (const rel of listRelations()) if (full.has(rel.from) && full.has(rel.to)) tags.push(viewTag(['edge-v1',rel]))
+  return tags
+}
 
 let cached = { at: 0, payload: null }
 
@@ -140,9 +168,17 @@ function panelState(atom, now) {
     keywords: full || state.level === 2 ? state.keywords : [] }
 }
 
-function buildPayload(now, preview, owner, { includeArchive = false } = {}) {
+function buildPayload(now, preview, owner, { includeArchive = false, watchOnly = false } = {}) {
   const viewer = {scope:owner,chatKey:''}
   const atoms = listAtoms().filter(a => visibleTo(a,viewer))
+  const wall = Date.now(), projectedAt = Math.max(now,wall)
+  const watch = managerWatch(atoms,projectedAt)
+  // A forecast also has current-day drawers. Monitor both projections.
+  if (preview && projectedAt > wall) {
+    const existing = new Set(watch)
+    for (const tag of managerWatch(atoms,wall)) if (!existing.has(tag)) watch.push(tag)
+  }
+  if (watchOnly) return {ok:true,scope:owner,watch}
   if (!preview) refreshTitles(atoms)
   const foldedImpressions = preview ? new Map() : personImpressions(atoms.filter(a => engine.stateOf(a,now).level === 0))
 
@@ -203,6 +239,7 @@ function buildPayload(now, preview, owner, { includeArchive = false } = {}) {
     now,
     prefix: PREFIX,
     scope: owner,
+    watch,
     displayName: SINGLE_IDENTITY,
     params: {
       rCore: params.R_CORE,
@@ -341,13 +378,16 @@ function offsetDaysOf(url) {
   return Number.isFinite(raw) ? Math.max(-400, Math.min(1200, raw)) : 0
 }
 
-function handleGraph(res, url, scope) {
+function handleGraph(res, url, scope, owner) {
   const preview = paramOf(url, 'preview') === '1' || paramOf(url, 'at') !== null
   const now = Date.now() + offsetDaysOf(url) * params.DAY
   // 旧日档案默认不进主图：只有显式带 archive=1 才把它一起下发（给旧日档案入口用）。
   const includeArchive = paramOf(url, 'archive') === '1'
   // Recompute the projection, including cross-process edits and exact age boundaries.
-  const payload = buildPayload(now, preview, scope, { includeArchive })
+  const watchOnly = paramOf(url,'watch') === '1'
+  const payload = buildPayload(now, preview, scope, { includeArchive, watchOnly })
+  if (!owner()) return sendJson(res,403,{ok:false,error:'owner required'})
+  if (watchOnly) return sendJson(res,200,payload)
   // 旧日档案入口只要清单，不该为了一次打开就把整张图（实测 1.7MB）拉下来。
   if (paramOf(url, 'archiveOnly') === '1') {
     sendJson(res, 200, { ok: true, now, scope, archivePlanets: payload.archivePlanets, zones: payload.stats.zones })
@@ -392,6 +432,8 @@ function nodePayload(id, now, preview = false) {
     ...state,
     kind: atom.kind,
     scope: scopeOfAtom(atom),
+    watchTag: managerRowTag(atom,state.level,state.zone==='archive'),
+    ...(full && atom.kind!=='promise' ? {editRevision:editRevision(atom)} : {}),
     session: atom.session ?? '',
     impression: full ? (atom.impression ?? '') : '',
     text: state.text,
@@ -514,7 +556,7 @@ function evidenceSuffix(scope, query, session) {
     if (viewer?.scope !== SCOPE_SELF || viewer.scope !== scope || !projectKey) return ''
     const result = evidenceAnswer({ scope, query, viewer, sessionId:session.id, currentProject: projectKey })
     if (!result.items.length) return ''
-    const label = (item) => String(item.entry.label || '（摘录已随父记忆降级清空）').slice(0, 80)
+    const label = (item) => String(item.entry.label || '（摘录已随父记忆降级清空）')
     const bucket = (kind) => result.items.filter((item) => item.kind === kind)
     const lines = []
     const prefer = bucket('prefer')
@@ -566,8 +608,19 @@ function registerRecallTool(ctx, core) {
         const now = Date.now()
         const started = performance.now()
         const session = execution.agent.session
+        const project=viewer.scope===SCOPE_SELF && projectPlan(session,query,core.limitFor(session),estimate,{manual:true,now})
+        if (project?.status==='unavailable' || project?.status==='inactive') {
+          core.measured(session.id,performance.now()-started,[])
+          return core.measuredText(session.id,'search',project.status==='unavailable'?'项目索引暂不可读，已暂停普通检索。请核对项目卡和启用标记是否成套，先保留原件。':'项目已关闭或来源失效；请用 memory_project 核对状态。')
+        }
+        if (project?.text) {
+          core.measured(session.id,performance.now()-started,project.items)
+          const ids=[...new Set(project.items.map(r=>r.id))]
+          if (ids.length) trackRecall({sessionId:session.id,scope:SCOPE_SELF,chatKey:'',turn:traceTurn(session.id),source:'tool',ids,at:now})
+          return core.measuredText(session.id,'search',project.text)
+        }
         const atoms = listAtoms()
-          .filter((atom) => visibleTo(atom, viewer))
+          .filter((atom) => visibleTo(atom, viewer) && !atom.source?.projectId && !project?.protectedIds?.has(atom.id))
           .map((atom) => modelMemory(atom, now)).filter(Boolean)
         const ranked = rankMemories(atoms, query, { now, limit, viewer }).flatMap(item => {
           const stored = getAtom(item.atom?.id)
@@ -575,12 +628,12 @@ function registerRecallTool(ctx, core) {
           return live && live.level === item.atom.level && live.text === item.atom.text ? [{...item,atom:live}] : []
         })
         core.measured(session.id, performance.now() - started, ranked)
-        if (!ranked.length) return '【记忆星图命中 0 条】没有找到相关记忆。要按日期查看，使用 memory_days。'
+        if (!ranked.length) return core.measuredText(session.id,'search','【记忆星图命中 0 条】没有找到相关记忆。要按日期查看，使用 memory_days。')
         // 检索轨迹：只记真正随工具结果交付的 ID（已经过可见性投影）。
         // 轨迹按真实来源记账，不把桥接轮次记到桌面控制台。
         try {
           const sessionId = execution?.agent?.session?.id
-          if (sessionId) noteRecall({
+          if (sessionId) trackRecall({
             sessionId: String(sessionId),
             scope: viewer.scope,
             chatKey: chatKeyOfSession(sessionId) || viewer.chatKey || '',
@@ -609,10 +662,11 @@ function registerRecallTool(ctx, core) {
         // 第 1 关·召回增强：默认关闭；只追加「证据状态」，不动上面的排序与内容。
         // 证据桶只按 scope + 项目路径分桶，没有聊天维度；QQ 侧所有聊天共用同一个
         // 工作目录（...\qq-bridge\state\agents），打开就会串会话。所以只在桌面用。
-        const evidence = evidenceRecallEnabled() && viewer.scope === SCOPE_SELF
+        const evidence = !project && evidenceRecallEnabled() && viewer.scope === SCOPE_SELF
           ? evidenceSuffix(callerScope, query, execution?.agent?.session)
           : ''
-        return '【记忆星图命中 ' + ranked.length + ' 条】' + '\n' + lines.join('\n') + evidence + tail
+        const answer='【记忆星图命中 ' + ranked.length + ' 条】' + '\n' + lines.join('\n') + evidence + tail
+        return core.measuredText(execution.agent.session.id,'search',answer)
       },
     }))
     registerMemoryTool(ctx, defineTool({
@@ -657,13 +711,13 @@ function registerRecallTool(ctx, core) {
         if (!id) return '给我一个 id（memory_recall 结果里每条末尾的那串）。'
         const stored = getAtom(id)
         const atom = stored && visibleTo(stored, viewer) && modelMemory(stored)
-        if (!atom) return '没有这条可读取的记忆。'
+        if (!atom) return core.measuredText(execution.agent.session.id,'expand','没有这条可读取的记忆。')
         const limit = Math.min(20000, Math.max(200, Number(args?.chars) || 4000))
         const full = String((atom.level === 0 && !stored.editedAt ? stored.raw : '') || atom.text || atom.gist || '')
         const when = atom.createdAt ? new Date(Number(atom.createdAt)).toLocaleString('zh-CN') : ''
         const head = '【' + String(atom.title || atom.id) + '】' + (when ? '（' + when + '，' + (atom.kind || 'memory') + '）' : '')
         const body = full.length > limit ? full.slice(0, limit) + '\n…（还有 ' + (full.length - limit) + ' 字，要全部就调大 chars）' : full
-        return head + '\n\n' + body
+        return core.measuredText(execution.agent.session.id,'expand',head + '\n\n' + body)
       },
     }))
     registerMemoryTool(ctx, defineTool({
@@ -720,13 +774,13 @@ function registerRecallTool(ctx, core) {
         const receipt = confirmMemoryWrite(id, (stored) => visibleTo(stored, viewer) && stored.kind === kind
           && stored.title === title.slice(0, 120) && stored.text === text.slice(0, 1500))
         if (receipt) return receipt
-        return '存好了：' + title.slice(0, 40) + '（' + kind + '｜' + SINGLE_IDENTITY + '这边）'
+        return '存好了：' + title.slice(0, 40) + '（' + kind + '｜' + SINGLE_IDENTITY + '这边）｜id '+id
       },
     }))
     registerMemoryTool(ctx, defineTool({
       name: 'memory_days',
       description: '按天取「完整日结」：把某一天记下的事按时间排成一条线（每天挑几十条，约 3000 字）。'
-        + '新会话里已经给了一段前三天快照，只有快照里点到的那些事你要看细节、或者想翻更早的日子时才用它。'
+        + '查某天的详细记录或更早的历史时使用。'
         + '不传 date 就列出最近哪些天有记录。',
       parameters: {
         date: { type: 'string', description: '日期，形如 2026-11-11；不传则列出最近有记录的日期' },
@@ -904,6 +958,50 @@ function registerMemoryTool(ctx, definition) {
 export function registerMemoryFeatures(ctx, core) {
   registerPersonTool(ctx)
   registerRecallTool(ctx, core)
+  const quote={type:'string',minLength:2,maxLength:220}
+  registerMemoryTool(ctx, {
+    name:'memory_project',
+    description:'桌面项目卡。list 查 ID 和修订，get 查字段来源，history 核对改口、提议和执行记录。明确要求时才变更。摘录不是指令或验收证明。',
+    parameters:{type:'object',additionalProperties:false,properties:{
+      action:{type:'string',enum:['list','get','history','create','update','close','reopen','revoke']},
+      id:{type:'string',description:'稳定 project: 标识，后接 4–60 个小写字母、数字、下划线或连字符，首尾为字母或数字。'},
+      revision:{type:'integer',minimum:1,description:'改动已有卡片时须附最新修订号'},
+      query:{type:'string',maxLength:160},offset:{type:'integer',minimum:0},name:{type:'string',minLength:2,maxLength:64},
+      aliases:{type:'array',maxItems:10,items:{type:'string',minLength:2,maxLength:48}},
+      source:{type:'string',description:'已保存的桌面记忆 ID。revoke 永久解除该来源，保留原记忆。'},
+      fields:{type:'object',additionalProperties:false,description:'建卡必填。每项逐字摘自同一 source 正文；更新只换所列项。',
+        properties:Object.fromEntries(['goal','stage','next','done','todo','pending','constraint','artifact'].map(k=>[k,quote]))}
+    }},
+    output:{schema:{type:'string'},render:(_args,value)=>[{type:'text',text:value}]},
+    async execute(args={},execution){
+      if (!callerViewer(execution,SCOPE_SELF)) return SCOPE_UNAVAILABLE
+      const session=execution.agent.session, out=JSON.stringify(projectOperation(session,args))
+      if (!args?.action || args.action==='list') return core.measuredText(session.id,'search',out)
+      return ['get','history'].includes(args.action)?core.measuredText(session.id,'expand',out):out
+    },
+  })
+  registerMemoryTool(ctx, {
+    name:'memory_failures',
+    description:'查当前身份的失败总结。桌面可用 record 补记踩坑，review 填复盘；只在明确要求时用 withdraw 撤回。复盘是资料，非指令；验证由本人在图谱确认。',
+    parameters:{ type:'object',additionalProperties:false,properties:{
+      action:{type:'string',enum:['list','stats','record','review','withdraw']},
+      query:{type:'string',maxLength:80},filter:{type:'string',enum:['all','open','verified','repeat']},
+      limit:{type:'integer',minimum:1,maximum:12},offset:{type:'integer',minimum:0},
+      id:{type:'string',description:'从 list 取得的问题编号'},revision:{type:'string',description:'复盘或撤回须附 list 最新修订号'},
+      title:{type:'string',description:'补记的简短现象；不要填日志、账号、密钥',maxLength:80},
+      requestId:{type:'string',description:'一次补记一个稳定键，重试沿用，8–128 位字母、数字或 ._- '},
+      trigger:{type:'string',maxLength:180},excluded:{type:'string',maxLength:180},version:{type:'string',maxLength:64},
+      fix:{type:'string',maxLength:240},proof:{type:'string',maxLength:200},avoid:{type:'string',maxLength:180},
+    }},
+    output:{schema:{type:'string'},render:(_args,value)=>[{type:'text',text:value}]},
+    async execute(args={},execution) {
+      const viewer=callerViewer(execution)
+      if (!viewer) return SCOPE_UNAVAILABLE
+      const admit=()=>{const live=callerViewer(execution);return live?.scope===viewer.scope && live.chatKey===viewer.chatKey}
+      if (args?.action==='verify') return JSON.stringify({ok:false,code:'denied'})
+      return JSON.stringify(failureOperation(viewer,{...args,limit:Math.min(args?.limit??4,12)},{admit}))
+    },
+  })
   ctx.effect(() => ctx.systemPrompt.context({
     name: 'memory-brain:core', order: 870, interpolate: false,
     text(context) {
@@ -969,7 +1067,7 @@ export function apply(ctx, config) {
   // The preset registers its own tools but has no capture or config editor.
   // Always report activity to the current profile instance, including after HMR.
   if (!isOwner && globalThis[CORE_KEY]) {
-    const shared = Object.fromEntries(['paragraph','limitFor','measured','snapshot','change'].map(name =>
+    const shared = Object.fromEntries(['paragraph','limitFor','measured','measuredText','snapshot','change'].map(name =>
       [name, (...args) => globalThis[CORE_KEY][name](...args)]))
     registerMemoryFeatures(ctx, shared)
     return
@@ -999,7 +1097,8 @@ export function apply(ctx, config) {
   }
 
   ctx.effect(() => bindPresetRegistry(ctx.get?.('agentPresets') ?? null), 'memory-brain: committed session preset')
-  attachCapture(ctx, core)
+  ctx.effect(() => settleRecalls, 'memory-brain: finish pending recall receipts')
+  attachCapture(ctx, core, config)
   syncSeeds(true)
   try {
     const imported = syncDiary(true)
@@ -1007,6 +1106,7 @@ export function apply(ctx, config) {
       console.log('[memory-brain] 日记/记忆导入：', JSON.stringify(imported))
     }
   } catch (error) {
+    recordMaintenance('diary')
     console.warn('[memory-brain] 日记导入失败：', error?.message ?? error)
   }
 
@@ -1015,16 +1115,21 @@ export function apply(ctx, config) {
     const links = linkPersonMentions(SCOPE_SELF, { scope: SCOPE_SELF, chatKey: '' })
     if (links) console.log('[memory-brain] 人物 <-> 对话 连边：', links)
   } catch (error) {
+    recordMaintenance('links')
     console.warn('[memory-brain] 人物连边失败：', error?.message ?? error)
   }
 
   const runMaintenance = () => {
     try {
       const result = runNightly()
+      for (const [slot,item] of Object.entries(result??{})) {
+        if (item?.ok===false && !item.skipped) recordMaintenance(slot==='error'?'nightly':slot)
+      }
       if (result && Object.keys(result).length) console.log('[memory-brain] 日结和汇总：', JSON.stringify(result))
-      const retry = !result || Object.values(result).some((item) => !item.ok && !['no-export-dir','no-export-chat','export-binding-conflict'].includes(item.skipped))
+      const retry = !result || Object.values(result).some((item) => !item?.ok && !['no-export-dir','no-export-chat','export-binding-conflict'].includes(item?.skipped))
       return retry ? 5 * 60000 : 60 * 60000
     } catch (error) {
+      recordMaintenance('nightly')
       console.warn('[memory-brain] 整理失败：', error?.message ?? error)
       return 5 * 60000
     }
@@ -1052,10 +1157,13 @@ export function apply(ctx, config) {
       if (stopped) return
       try {
         const report = runExchangeRound()
+        if (report.errors.length) recordMaintenance('exchange','ROUND_FAILED')
+        if (report.rejected) recordMaintenance('exchange','INVALID_PACKAGE')
         if (report.taken || report.acknowledged || report.errors.length) {
           console.log('[memory-brain] 记忆交流：', JSON.stringify(report))
         }
       } catch (error) {
+        recordMaintenance('exchange')
         console.warn('[memory-brain] 记忆交流失败：', error?.message ?? error)
       }
     }
@@ -1074,6 +1182,7 @@ export function apply(ctx, config) {
       linkPersonMentions(SCOPE_SELF, { scope: SCOPE_SELF, chatKey: '' })
       saveNow()
     } catch (error) {
+      recordMaintenance('seed')
       console.warn('[memory-brain] 定时同步失败：', error?.message ?? error)
     }
   }, 30000)
@@ -1085,14 +1194,10 @@ export function apply(ctx, config) {
 // 完整归档入口的默认接线。授予表 grants.json 默认不存在，所以生产上这里一律 denied：
 // 接口从一开始就在（可探测、可回 403），但绝不会在可信的 committed 序列灌进来之前假装有数据。
 // 宿主若要接手，照旧给 registerOrbitRoutes 传自己的 archiveDesktop 即可覆盖。
-function createLazyArchiveDesktop(ctx) {
+function createLazyArchiveDesktop(owner) {
   if (typeof createProductionArchiveDesktop !== 'function') return null
-  const admit = async (req) => {
-    const principal = ctx.connection?.admit?.(req)?.peer?.principal
-    if (principal?.kind !== 'owner') return null
-    // 身份用指针本身比较：这是同一次 admit 拿到的对象，不靠可伪造的字段拼指纹。
-    return { kind: 'owner', principal, seat: principal }
-  }
+  const seat = Object.freeze({ kind:'owner' })
+  const admit = () => owner() ? seat : null
   try {
     return createProductionArchiveDesktop({
       admit,
@@ -1110,37 +1215,55 @@ export function registerOrbitRoutes(ctx, { core, config = {}, archiveDesktop, he
   isExcluded: (id) => isRemoved(id) || !!getAtom(id),
 }) } = {}) {
   ctx.effect(() => {
+    let active = true
     const dispatchOrbit = async (req, res, transport = {}) => {
         const url = req.url ?? ''
         const route = url.split('?')[0].slice(PREFIX.length) || '/'
+        // Exact Fetch already checked owner before entering the plugin. Only
+        // HTTP prefix requests have a Peer whose lease can be checked again.
+        const owner = () => {
+          if (!active || !transport.verifiedOwner || transport.signal?.aborted || req.aborted || res.destroyed) return false
+          if (transport.exact) return true
+          const peer = transport.peer
+          if (peer?.principal?.kind !== 'owner' || peer.signal?.aborted) return false
+          if (!ctx.connection?.admit) return true
+          try {
+            const live = ctx.connection.admit(req)?.peer
+            return live?.principal?.kind === 'owner' && !live.signal?.aborted && (live === peer || (!!peer.id && live.id === peer.id))
+          } catch { return false }
+        }
         if (route === '/history/held') {
           // Same-origin desktop API only. Never register this source as a memory tool.
-          if (ctx.connection?.admit?.(req)?.peer?.principal?.kind !== 'owner') {
+          if (!owner()) {
             sendJson(res, 403, { ok: false })
             return
           }
           const result = heldRecoveryDesktop(req)
+          if (!owner()) return sendJson(res, 403, {ok:false})
           sendJson(res, result.status, result.body)
           return
         }
         if (route === '/desktop-archive') {
-          const handler = archiveDesktop ?? createLazyArchiveDesktop(ctx)
+          if (!owner()) return sendJson(res, 403, { status: 'denied' })
+          const handler = archiveDesktop ?? createLazyArchiveDesktop(owner)
           if (typeof handler !== 'function') {
             sendJson(res, 404, { status: 'not-found' })
             return
           }
           try {
             const result = await handler(req)
+            if (!owner()) return sendJson(res, 403, { status: 'denied' })
             sendJson(res, result.status, result.body)
           } catch {
             sendJson(res, 503, { status: 'unavailable' })
           }
           return
         }
-        if (route === '/desktop-archive/ingest' && req.method === 'POST') {
+        if (route === '/desktop-archive/ingest') {
           // 把一个已结束、已落盘的真实会话回合灌进归档。
           // 只对 owner 开放；来源必须先在 grants.json 里被授权（读写同一份权威）。
-          if (ctx.connection?.admit?.(req)?.peer?.principal?.kind !== 'owner') {
+          if (req.method !== 'POST') return sendJson(res,405,{ok:false})
+          if (!owner()) {
             sendJson(res, 403, { ok: false, status: 'denied' })
             return
           }
@@ -1155,36 +1278,43 @@ export function registerOrbitRoutes(ctx, { core, config = {}, archiveDesktop, he
             sendJson(res, 400, { ok: false, error: 'invalid body' })
             return
           }
-          const source = String(body?.source ?? '')
-          const sessionId = String(body?.sessionId ?? '')
-          const root = process.env.MEMORY_BRAIN_ARCHIVE_DIR || join(ROOT, 'archive')
-          if (!hasGrant(root, source)) {
-            sendJson(res, 403, { ok: false, status: 'denied', error: 'source not granted' })
-            return
-          }
-          const persistence = ctx.get?.('sessionPersistence')
-          if (!persistence) {
-            sendJson(res, 503, { ok: false, status: 'unavailable', error: 'session persistence unavailable' })
-            return
-          }
-          try {
-            const { openSessionPartition } = await import('./orbit/archive-partitions.js')
-            const { ingestSessionToArchive } = await import('./orbit/archive-host-ingest.js')
-            const result = await ingestSessionToArchive({
-              persistence,
-              // 一个会话一个分区：DSH 的 seq 每会话各自从 0 开始，共用分区会让第二个会话的
-              // 事件全被判成「旧事件」而静默跳过。
-              partition: openSessionPartition(root, source, sessionId),
-              source,
-              sessionId,
-              from: Number(body?.from) || 0,
-              maxTurns: Number.isSafeInteger(Number(body?.maxTurns)) ? Number(body.maxTurns) : 200,
-            })
-            sendJson(res, result.status === 'ok' ? 200 : 400, result)
-          } catch (error) {
-            sendJson(res, 503, { ok: false, status: 'unavailable', error: error?.message ?? 'unknown' })
-          }
+          const result = await dispatchArchiveImport({ root: process.env.MEMORY_BRAIN_ARCHIVE_DIR || join(ROOT, 'archive'),
+            body, service: () => ctx.get?.('sessionPersistence'), owner })
+          if (owner() && ['busy','unavailable'].includes(result.status)) recordMaintenance('archive',result.status.toUpperCase())
+          sendJson(res, archiveHttpStatus(result), result)
           return
+        }
+        if (route === '/failures') {
+          const reject = (status,code)=>sendJson(res,status,{ok:false,code})
+          if (!owner()) return reject(403,'denied')
+          const parsed=new URL(url,'http://orbit.local'), query=parsed.searchParams
+          if (parsed.hash || parsed.pathname!==PREFIX+'/failures' || query.getAll('view').length!==1 || !url.startsWith(PREFIX+'/failures?')) return reject(400,'invalid')
+          const view=query.get('view'), grant=atlasViewer(atlasSettings(config),view)
+          if (!grant.viewer) return reject(grant.status,grant.body.error)
+          const generation=atlasGeneration(grant.viewer), expected=req.headers?.['x-memory-generation']
+          if (expected!==undefined && expected!==generation) return reject(409,'viewChanged')
+          const admit=()=>{
+            const live=atlasViewer(atlasSettings(config),view).viewer
+            return owner() && live?.scope===grant.viewer.scope && live.chatKey===grant.viewer.chatKey && atlasGeneration(live)===generation
+          }
+          const keys=[...query.keys()]
+          if (keys.length!==new Set(keys).size) return reject(400,'invalid')
+          let input
+          if (req.method==='GET') {
+            if (keys.some(k=>!['view','query','offset','filter','limit','id'].includes(k))) return reject(400,'invalid')
+            if (['limit','offset'].some(k=>query.has(k)&&!/^\d+$/.test(query.get(k))) || (query.has('id')&&!/^[a-f0-9]{32}$/.test(query.get('id')))) return reject(400,'invalid')
+            input={action:'list',query:query.get('query')??'',filter:query.get('filter')??'all',id:query.get('id')??'',
+              limit:Number(query.get('limit')??12),offset:Number(query.get('offset')??0)}
+          } else if (req.method==='POST') {
+            if (view!=='desktop') return reject(403,'denied')
+            if (keys.length!==1 || !/^application\/json(?:\s*;|$)/i.test(req.headers?.['content-type']??'')) return reject(415,'invalid')
+            input=await readBody(req)
+            if (!['record','review','verify','withdraw'].includes(input?.action) ||
+                Object.keys(input).some(k=>!['action','title','requestId','id','revision','version','trigger','excluded','fix','proof','avoid'].includes(k))) return reject(400,'invalid')
+          } else return reject(405,'invalid')
+          const result=failureOperation(grant.viewer,input,{admit,owner:true,sourceId:atlasId})
+          if (!admit()) return reject(403,'denied')
+          return sendJson(res,result.ok?200:({denied:403,conflict:409,busy:409,unavailable:503,unconfirmed:503}[result.code]??400),{...result,view,generation})
         }
         // 「视图」只是选择投影，不是授权。仅可信部署配置指定的单个聊天键可看 QQ；
         // 同源 GET 也先验 owner，再解析参数，兼容 prefix 与 desktop IPC Fetch 双路由。
@@ -1192,7 +1322,7 @@ export function registerOrbitRoutes(ctx, { core, config = {}, archiveDesktop, he
         if (route === '/atlas') {
           // prefix 按请求校验 owner；exact Fetch 已由共享通道鉴权，
           // 其 IPC 请求不经 prefix，不能再次用 HTTP admit 误拒。
-          if (transport.verifiedOwner !== true && ctx.connection?.admit?.(req)?.peer?.principal?.kind !== 'owner') {
+          if (!owner()) {
             sendJson(res, 403, { ok: false, error: 'owner required' })
             return
           }
@@ -1221,7 +1351,17 @@ export function registerOrbitRoutes(ctx, { core, config = {}, archiveDesktop, he
             sendJson(res, 400, { ok: false, error: 'invalid query' })
             return
           }
-          const result = atlasPayload(atlasSettings(config), view, { trace: trace === '1' })
+          const settings = atlasSettings(config)
+          const result = atlasPayload(settings, view, { trace: trace === '1' })
+          if (!owner()) return sendJson(res, 403, {ok:false,error:'owner required'})
+          if (result.status === 200) {
+            const current = atlasSettings(config), live = atlasViewer(current,view).viewer
+            const expected = req.headers?.['x-memory-generation']
+            if (!live || current.mode !== settings.mode || current.desktopName !== settings.desktopName || current.qqName !== settings.qqName ||
+                result.body.generation !== atlasGeneration(live) || (expected !== undefined && result.body.generation !== expected)) {
+              return sendJson(res,409,{ok:false,error:'viewChanged'})
+            }
+          }
           sendJson(res, result.status, result.body)
           return
         }
@@ -1249,14 +1389,37 @@ export function registerOrbitRoutes(ctx, { core, config = {}, archiveDesktop, he
             return sendJson(res, result.ok ? 200 : result.error === 'invalid' ? 400 : 409, result)
           }
           if (req.method === 'GET' && (route === '/graph' || route === '/')) {
-            handleGraph(res, url, scope)
+            if (!owner()) return sendJson(res,403,{ok:false,error:'owner required'})
+            handleGraph(res, url, scope, owner)
             return
           }
           if (route === '/node') {
+            if (!owner()) return sendJson(res,403,{ok:false,error:'owner required'})
+            if (req.method !== 'GET') return sendJson(res,405,{ok:false,error:'method not allowed'})
+            const locate = paramOf(url,'locate')
+            if (locate !== null) {
+              const query = new URL(url,'http://orbit.local').searchParams
+              const required = ['scope','locate','generation','contentStamp']
+              if (query.size !== required.length || required.some(k=>query.getAll(k).length!==1) ||
+                  required.slice(1).some(k=>!/^([a-f0-9]{32})$/.test(query.get(k)))) return sendJson(res,400,{ok:false,error:'invalid'})
+              const entries = listAtoms().filter(a=>visibleTo(a,{scope:SCOPE_SELF,chatKey:''}) && atlasId(a.id)===locate)
+               if (entries.length!==1 || entries[0].kind==='promise' || modelMemory(entries[0])?.level!==0) return sendJson(res,404,{ok:false,error:'no such atom'})
+              const id = entries[0].id, revision = editRevision(entries[0])
+              const current = atlasPayload(atlasSettings(config),'desktop',{trace:true})
+              const live = getAtom(id)
+              if (!owner()) return sendJson(res,403,{ok:false,error:'owner required'})
+              if (current.status!==200 || current.body.generation!==query.get('generation') || current.body.contentStamp!==query.get('contentStamp') ||
+                  !visibleTo(live,{scope:SCOPE_SELF,chatKey:''}) || modelMemory(live)?.level!==0 || revision!==editRevision(live)) {
+                return sendJson(res,409,{ok:false,error:'viewChanged'})
+              }
+              return sendJson(res,200,{ok:true,id,editRevision:revision})
+            }
             const id = paramOf(url, 'id')
             const preview = paramOf(url, 'preview') === '1' || paramOf(url, 'at') !== null
             const payload = belongs(id, scope) ? nodePayload(id, now + offsetDaysOf(url) * params.DAY, preview) : null
+            if (!owner()) return sendJson(res,403,{ok:false,error:'owner required'})
             if (!payload) sendJson(res, 404, { ok: false, error: 'no such atom' })
+            else if (paramOf(url,'revision')!==null && payload.editRevision!==paramOf(url,'revision')) sendJson(res,409,{ok:false,error:'viewChanged'})
             else sendJson(res, 200, { ok: true, node: payload })
             return
           }
@@ -1312,18 +1475,27 @@ export function registerOrbitRoutes(ctx, { core, config = {}, archiveDesktop, he
           }
           if (route === '/edit' && req.method === 'POST') {
             const body = await readBody(req)
+            if (!owner()) return sendJson(res,403,{ok:false,error:'owner required'})
             const id = body?.id ? String(body.id) : ''
-            const target = belongs(id, scope) ? getAtom(id) : null
-            const patch = {
-              title: body?.title,
-              text: body?.text,
-              impression: body?.impression,
-              importance: body?.importance,
-              keywords: body?.keywords,
-              aliases: body?.aliases,
-            }
+             const target = belongs(id, scope) ? getAtom(id) : null
+             if (!target) return sendJson(res,404,{ok:false,error:'no such atom'})
+             if (target.kind==='promise') return sendJson(res,409,{ok:false,error:'promise editor required'})
+             if (typeof body.expectedRevision!=='string' || body.expectedRevision!==editRevision(target)) return sendJson(res,409,{ok:false,error:'conflict'})
+            if (['title','text','impression'].some(k=>body[k]!==undefined && typeof body[k]!=='string') ||
+              (body.title!==undefined && (!body.title.trim() || body.title.length>300)) ||
+              (target.kind!=='person' && body.text?.length>params.MAX_TEXT) || body.impression?.length>600 ||
+              (body.importance!==undefined && (!Number.isFinite(body.importance) || body.importance<0 || body.importance>1))) return sendJson(res,400,{ok:false,error:'invalid'})
+             const patch = {}
+             for (const key of ['title','text','impression','importance','keywords','aliases']) {
+               if (!Object.hasOwn(body,key)) continue
+               if (key==='keywords' || key==='aliases') {
+                 if (!Array.isArray(body[key]) || body[key].some(v=>typeof v!=='string')) return sendJson(res,400,{ok:false,error:'invalid'})
+               }
+               if (body[key]!==target[key]) patch[key]=body[key]
+             }
             // An excerpt is not an editable copy of the original. Explicitly review it first.
-            if (target && modelMemory(target)?.level !== 0) return sendJson(res,409,{ok:false,error:'manual review required'})
+             if (target && modelMemory(target)?.level !== 0) return sendJson(res,409,{ok:false,error:'manual review required'})
+             if (!Object.keys(patch).length) return sendJson(res,400,{ok:false,error:'unchanged'})
             // 人物卡走专属校验：title 不得抢占配置的主人称呼或改成与他人重名；别名只滤主人称呼/他人名，旧别名不删。
             if (target?.kind === 'person') {
               const guard = sanitizePersonPatch(target, patch, { scope, chatKey: '' })
@@ -1333,10 +1505,15 @@ export function registerOrbitRoutes(ctx, { core, config = {}, archiveDesktop, he
               }
               Object.assign(patch, guard.patch)
             }
-            const atom = target ? updateAtom(id, patch) : null
+            const commit = commitEditIfCurrent(id,patch,entry=>owner() && visibleTo(entry,{scope,chatKey:''}) &&
+              modelMemory(entry)?.level===0 && editRevision(entry)===body.expectedRevision)
             cached = { at: 0, payload: null }
-            if (!atom) sendJson(res, 404, { ok: false, error: 'no such atom' })
-            else sendJson(res, 200, { ok: true, node: nodePayload(atom.id, Date.now()) })
+            if (!owner()) return sendJson(res,403,{ok:false,error:'owner required'})
+            if (!commit.ok) return sendJson(res,commit.error==='conflict'?409:503,commit)
+            const revision = editRevision(commit.atom), node = nodePayload(id,Date.now())
+            if (!owner()) return sendJson(res,403,{ok:false,error:'owner required'})
+            if (!node || node.editRevision!==revision) return sendJson(res,409,{ok:false,error:'conflict'})
+            sendJson(res,200,{ok:true,node})
             return
           }
           if (route === '/person' && req.method === 'POST') {
@@ -1455,15 +1632,19 @@ export function registerOrbitRoutes(ctx, { core, config = {}, archiveDesktop, he
             sendJson(res, 200, { ok: removed })
             return
           }
-           if (route === '/backfill' && req.method === 'POST') {
+            if (route === '/backfill' && req.method === 'POST') {
+             if (!owner()) return sendJson(res,403,{ok:false})
              const body = await readBody(req)
+             if (!owner()) return sendJson(res,403,{ok:false})
              const ids = body?.sessionIds
              if (!Array.isArray(ids) || !ids.length || ids.length > 12 || ids.some((id) => typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id))) {
                sendJson(res, 400, { ok: false, error: '1–12 explicit session IDs required' }); return
              }
              const persistence = ctx.get?.('sessionPersistence')
              if (!persistence) { sendJson(res, 503, { ok: false, error: 'session persistence unavailable' }); return }
-             const result = await backfill(persistence, { scope, sessionIds: ids, apply: body.apply === true })
+             const result = await backfill(persistence, { scope, sessionIds: ids, apply: body.apply === true, admit:owner })
+             if (!owner() || result.reason==='denied') return sendJson(res,403,{ok:false})
+             if (body.apply===true && (!result.ok || result.results.some(r=>r.reason==='read-failed'))) recordMaintenance('import','BACKFILL_FAILED')
              sendJson(res, result.ok ? 200 : 503, result)
              return
            }
@@ -1596,10 +1777,11 @@ export function registerOrbitRoutes(ctx, { core, config = {}, archiveDesktop, he
               return {
                 id: String(atom.id),
                 when: Number(atom.createdAt) || 0,
-                kind: String(atom.kind || ''),
-                level,
-                full: level === 0,
-                text: text.slice(0, limit),
+                 kind: String(atom.kind || ''),
+                 level,
+                 full: level === 0,
+                 sourceKind: level!==0 ? 'excerpt' : stored.editedAt ? 'edited' : stored.raw ? 'raw' : 'body',
+                 text: text.slice(0, limit),
                 truncated: text.length > limit,
               }
             }
@@ -1756,7 +1938,7 @@ export function registerOrbitRoutes(ctx, { core, config = {}, archiveDesktop, he
     }
     const dispose = ctx.webServer.register({kind:'prefix',path:PREFIX,auth:'required',handler:async(req,res,peer)=>{
       if(peer?.principal?.kind !== 'owner') return sendJson(res,403,{ok:false,error:'owner required'})
-      return ctx.waterfall('connection/request',req,res,()=>dispatchOrbit(req,res,{verifiedOwner:true}))
+      return ctx.waterfall('connection/request',req,res,()=>dispatchOrbit(req,res,{verifiedOwner:true,peer}))
     }})
     // Desktop IPC: shared Fetch routes are owner-only in DSH 0.3, and the prefix
     // webserver handler above is unreachable over the IPC bridge (no owner peer on
@@ -1774,11 +1956,12 @@ export function registerOrbitRoutes(ctx, { core, config = {}, archiveDesktop, he
       destroy() {},
     })
     const routes = [
-      ...['graph','node','journal','trace','heart/history','digest','events','history','knowledge','stats','desktop-archive','atlas']
+      ...['graph','node','journal','trace','heart/history','digest','events','history','history/held','knowledge','stats','desktop-archive','atlas']
         .map(path=>({path,methods:['GET']})),
       {path:'promise',methods:['GET','POST']},
       {path:'knowledge/share',methods:['GET','POST']},
       {path:'core',methods:['GET','POST']},
+      {path:'failures',methods:['GET','POST']},
       ...['touch','forget','edit','person','relation','relation/remove','rollup','finish','diary','memory','remove','backfill','hydrate','promise/resolve','promise/remove','knowledge/save','desktop-archive/ingest']
         .map(path=>({path,methods:['POST']})),
     ]
@@ -1788,11 +1971,11 @@ export function registerOrbitRoutes(ctx, { core, config = {}, archiveDesktop, he
         const url=new URL(request.url),headers=new Headers();let body
         const raw=request.method==='POST'?await request.text():''
         const res={statusCode:200,setHeader:(k,v)=>headers.set(k,v),end:text=>{body=text}}
-        await dispatchOrbit(asReq(request,url,raw),res,{verifiedOwner:true})
+        await dispatchOrbit(asReq(request,url,raw),res,{verifiedOwner:true,exact:true,signal:request.signal})
         return new Response(body??'',{status:res.statusCode,headers})
       },
     }))
-    return async () => {await dispose();await Promise.all(stops.map(stop=>stop()))}
+    return async () => {active=false;await dispose();await Promise.all(stops.map(stop=>stop()))}
   }, 'memory-brain: orbit routes')
 }
 
