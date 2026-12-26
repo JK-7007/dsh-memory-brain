@@ -82,8 +82,9 @@ export function inspectCopy(path){
 }
 export function inspectBundle(dir=root){
   const pkg=join(dir,'dsh-memory-brain'),p=parse(read(join(pkg,'package.json'),128*1024))
-  if(p.name!=='dsh-memory-brain'||p.version!=='0.1.7'||p.dsh?.bundle?.patch!=='./cordis.patch.yml'||p.engines?.dsh!=='^0.3.0-rc.2'||p.engines?.node!=='>=22.13.0')fail('unexpected-bundle')
-  for(const name of ['lib/index.js','lib/client.js','lib/orbit/atlas.js','icon.svg','cordis.patch.yml','locale/zh.json','locale/en.json']){
+  if(p.name!=='dsh-memory-brain'||p.version!=='0.1.9'||p.dsh?.bundle?.patch!=='./cordis.patch.yml'||p.engines?.dsh!=='^0.3.0-rc.2'||p.engines?.node!=='>=22.13.0')fail('unexpected-bundle')
+  read(join(pkg,'lib/orbit/projects.js'),1024*1024)
+  for(const name of ['lib/index.js','lib/client.js','lib/orbit/atlas.js','lib/orbit/failures.js','lib/orbit/debug-journal.js','lib/orbit/file-transaction.js','lib/orbit/archive-dispatch.js','lib/orbit/host-receipt.js','icon.svg','cordis.patch.yml','locale/zh.json','locale/en.json']){
     const data=read(join(pkg,name),4*1024*1024)
     if(!data.length||(name.endsWith('.json')&&!parse(data).meta?.title))fail('incomplete-bundle')
   }

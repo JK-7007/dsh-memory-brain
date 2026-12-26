@@ -29,7 +29,7 @@ window.__ModuleLoader__.load({
     var PANEL_ID = 'memory-brain'
     var TAU = Math.PI * 2
     var DISPLAY_NAME = '记忆图谱'
-    var BUILD = 'atlas-017-3.11'
+    var BUILD = 'atlas-019-r3-3.18'
 
     /** 四档心境各自的颜色（来自鱼的心：平静/委屈/害怕/回避） */
     var HEART_COLORS = { calm: '#ffd479', wronged: '#ff9f7a', afraid: '#9fb4e0', shut: '#8b93b8' }
@@ -74,6 +74,51 @@ window.__ModuleLoader__.load({
       intimacy: { highAt: 70, high: '可以松一点，不端着。', low: null, lowAt: 0 },
       stress: { highAt: 55, high: '不把弦绷着，能往后推的先推一下。', low: null, lowAt: 0 },
       joy: { highAt: 70, high: '敢开玩笑、敢接梗，不端着。', lowAt: 35, low: '话短一点，不用硬撑热闹。' },
+    }
+
+    /**
+     * 旧管理工具 MoodSheet 的九维说明：只写公开 heart.js 已接通的即时联动
+     * 与桌面实际文本事件，不把未接通的 moodLine 定义当作桌面提示词。
+     * 页面读数口径由 MoodSheet 明示为当天可用记录中最新一条，并非日均。
+     * 联动发生在心跳结算时，判断和计算都看尚未取整的值。
+     */
+    var MOOD_FIELD_NOTE = {
+      attachment: {
+        link: '依恋高于 70 且高于亲密时，会抬高亲密；亲密高于 75 且高于依恋时，会回拉依恋。社交低于 30 或责怪达到 55 时，依恋会被压低。',
+        desktop: '夸奖、道歉会让依恋略升，强烈责怪会拉低它。',
+      },
+      curiosity: {
+        link: '好奇高于 75 时，会让喜悦跟着上升；疲惫高于 60 时，好奇会被压低。',
+        desktop: '普通消息会让好奇略升，连续发消息时增量会递减。',
+      },
+      reflection: {
+        link: '思考不参与即时联动，不会直接带动其他维度。',
+        desktop: '责怪会让思考上升，道歉会让它回落。',
+      },
+      duty: {
+        link: '责任不参与即时联动，不会直接带动其他维度。',
+        desktop: '桌面文本分类没有会提升责任的类别，它随心跳逐渐回到基准值。',
+      },
+      social: {
+        link: '社交低于 30 时，依恋会跟着下降。',
+        desktop: '普通消息会让社交上升，休息恢复会把它降下来。',
+      },
+      fatigue: {
+        link: '疲惫高于 60 时，会压低好奇。',
+        desktop: '普通消息会让疲惫略升，但越疲惫新增越少；休息恢复会把它降下来。',
+      },
+      intimacy: {
+        link: '亲密高于 75 且高于依恋时，会抬高依恋；依恋高于 70 且高于亲密时，会回拉亲密。责怪达到 55 后，每拍都会磨损一点亲密。',
+        desktop: '夸奖会让亲密上升，普通消息也会让它略升。',
+      },
+      stress: {
+        link: '压力高于 60 时，会压低喜悦；喜悦高于 75 时，又会缓解压力。',
+        desktop: '责怪会让压力上升，夸奖和道歉会让它回落。',
+      },
+      joy: {
+        link: '喜悦高于 75 时，会缓解压力；压力高于 60 会压低喜悦，好奇高于 75 又会抬升喜悦。',
+        desktop: '夸奖、道歉和普通消息会让喜悦上升，责怪会让它回落。',
+      },
     }
 
     /** 诊断仅留在客户端控制台，不向宿主落盘上传。 */
@@ -1158,6 +1203,7 @@ window.__ModuleLoader__.load({
         planets: planets,
         personas: personas,
         core: core,
+        watch: validManagerWatch(payload.watch) ? new Set(payload.watch) : null,
         displayName: payload.displayName || '助手',
         stats: payload.stats || {},
         params: payload.params || {},
@@ -1183,21 +1229,25 @@ window.__ModuleLoader__.load({
       console: ['控制台','Console'], expand: ['展开','Expand'], collapse: ['收起','Collapse'],
       overview: ['系统总览','Overview'], schedule: ['记忆调度','Scheduling'], tokens: ['Token 管理','Tokens'],
       engine: ['检索引擎','Search'], maintenance: ['数据维护','Maintenance'], today: ['今日新增','New today'],
-      hits: ['本轮召回','Recalled'], budget: ['注入 Token · 估算','Tokens · est.'], mode: ['调度模式','Mode'],
+      hits: ['本轮召回','Recalled'], budget: ['组装 Token · 估算','Assembled · est.'], mode: ['调度模式','Mode'],
       auto: ['自动','Auto'], minimal: ['极简','Minimal'], saver: ['节能','Saver'], balanced: ['均衡','Balanced'],
       deep: ['深度','Deep'], custom: ['自定义','Custom'], apply: ['应用预算','Apply limit'],
       choose: ['注入预算','Memory limit'], configured: ['设置上限','Configured limit'], applied: ['本次段落','Current block'],
       help: ['自动模式默认上限 1,600。上下文占用达到 70% 或 88% 时，上限分别降至 800 或 300。缺少用量或窗口大小时沿用设置上限。','Auto starts at 1,600. At 70% or 88% context use the limit drops to 800 or 300. Without usage or context capacity, it uses the configured limit.'],
       scope: ['调度设置作用于此插件配置下的会话。主动检索的工具结果不计入注入预算。','Scheduling applies across sessions in this profile. On-demand search results are separate from the memory limit.'],
-      rates: ['本地估算仅指记忆段落，复用时不代表本轮新增或实际账单。','Local estimates describe the memory block, not incremental usage or charges.'],
-      trend: ['会话输入趋势','Session input trend'], input: ['最近请求输入','Latest input'], output: ['输出','Output'],
-      distribution: ['注入分布','Block breakdown'], hint: ['工具提示','Tool hints'], hot: ['常驻记忆','Pinned'],
+      rates: ['组装不代表已交付或实际计费。新写入的项目快照和检索、回查按文本分别估算，勿与回执相加。未含子任务和独立审核。','Assembly does not prove delivery or billing. New project snapshots and tool text are separate estimates. Do not add them to receipts. Excludes subagents and separate reviews.'],
+      trend: ['有回执的请求 · 输入趋势','Reported input trend'], input: ['最近有回执的输入','Last reported input'], output: ['本轮回执输出','Turn output'],
+      admitted:['本轮新增项目快照 · 估算','New project snapshots · est.'],
+      projectHelp:['这里不展开项目原文。在桌面会话说“查看项目卡和来源”，或用“继续＋项目名”接续。','Ask to see project cards and sources in a desktop chat, or say “continue” with a project name.'],
+      project: ['项目接续','Project brief'], receipts:['本轮有效回执','Turn receipts'], turnIn:['本轮回执输入','Turn input'],
+      searchEstimate:['主动检索 · 估算','Search · est.'], expandEstimate:['原文及项目回查 · 估算','Source and project lookup · est.'],
+      distribution: ['最近组装分布','Latest assembly'], hint: ['工具提示','Tool hints'], hot: ['常驻记忆','Pinned'],
       history: ['前三天','Prior 3 days'], recent: ['今天','Today'], skipped: ['跳过重复','Duplicates skipped'],
-      included: ['注入条目','Included memories'], emptyPlan: ['等待下一次记忆段落组装。','Waiting for the next memory block.'],
+      included: ['组装条目','Assembled items'], emptyPlan: ['暂无可显示的组装分项。','No block breakdown available.'],
       waiting: ['等待桌面会话','Waiting for a desktop turn'], pending: ['等待召回','Awaiting recall'], scanning: ['轨迹扫描中','Scanning trace'],
       ready: ['就绪','Ready'], found: ['已召回','Recalled'], none: ['本轮暂无命中','No hits this turn'],
       desktop: ['最近一轮 · 桌面','Latest desktop turn'], bridge: ['图谱显示桥接轨迹，数值为桌面最近一轮。','Map shows a bridge trace. Numbers refer to the latest desktop turn.'],
-      noUsage: ['还没有模型用量回执。','No reported model usage yet.'], loading: ['正在读取…','Loading…'],
+      noUsage: ['本轮暂无有效模型用量回执。','No reported usage this turn.'], loading: ['正在读取…','Loading…'],
       offline: ['控制台未连接','Console offline'], retry: ['重试','Retry'], offlineHint: ['未读到控制台数据。若刚升级，请完全退出并重开 DSH。','No console data. After an upgrade, quit and reopen DSH.'],
       saving: ['保存中…','Saving…'], saved: ['已保存，下次组装记忆时生效。','Saved for the next memory assembly.'],
       invalid: ['请检查模式和预算范围。','Check the mode and limit.'], readOnly: ['当前宿主未开放配置写入。','This host has read-only settings.'],
@@ -1208,7 +1258,21 @@ window.__ModuleLoader__.load({
       mean: ['平均耗时','Mean latency'], last: ['最近耗时','Last latency'], reused: ['分词复用','Reused documents'],
       built: ['重新分词','Retokenized'], total: ['记录总数','Records'], sessionStats: ['自本次启动以来 · 桌面检索','Desktop queries since launch'],
       index: ['增量索引 · 全插件','Incremental index · all sessions'], dedup: ['自动去重已启用','Deduplication enabled'],
-      details: ['查看召回条目','View recalled memories'], timeline: ['最近至多 16 次请求，含整个上下文。','Up to 16 recent requests, including all context.']
+      details: ['查看召回条目','View recalled memories'], timeline: ['最近至多 16 次请求，含整个上下文。','Up to 16 recent requests, including all context.'],
+      recordCheck: ['正在核对来源…','Checking source…'],
+      recordLink: ['回查与纠错','Review and correct'],
+      recordChanged: ['记录或访问范围已变化，旧内容已收起。请重新读取。','The record or access changed. Previous content is hidden. Reload to check.'],
+      recordOffline: ['暂时读不到最新记录，旧内容已收起。请核对插件两端版本后重试。','Current records are unavailable. Old content is hidden. Check both plugin versions and retry.'],
+      recordSaveUnknown: ['未确认保存结果。请先重读记录，核对后再操作。','Save not confirmed. Reload and check before trying again.'],
+      recordSaved: ['已保存并核对新版本。','Saved and verified.'],
+      recordBusy: ['记忆库正忙，本次没有提交。稍后可重试。','The store is busy. Nothing was committed. Try again shortly.'],
+      recordInvalid: ['请检查标题、正文长度或人物称呼是否冲突。','Check the title, text length or conflicting names.'],
+      recordReload: ['重新打开管理','Reopen manager'],
+      recordOriginal: ['展开核对留存原话（只读）','Compare retained source (read-only)'],
+      recordEdited: ['已修订正文','Revised text'],
+      recordBody: ['记忆正文','Memory text'],
+      recordWarning: ['修订文字后只展示新版，原会话不会改变。只调重要度仍可核对留存原话。','Text edits replace the displayed source, not the conversation. Changing only the weight keeps the retained source visible.'],
+      recordUnchanged: ['没有改动，无需保存。','There are no changes to save.']
     }
     function mcText(key) {
       var value = mcTranslate && mcTranslate(key)
@@ -1373,20 +1437,23 @@ window.__ModuleLoader__.load({
       }
       function distribution() {
         if (!plan || !plan.parts) return note('emptyPlan')
-        return h('div', { className: 'mc-parts' }, ['hot','today','history','hint'].map(function (k) {
+        var parts=['project','hot','today','history','hint'].filter(function(k){ return Number.isFinite(plan.parts[k]) })
+        if (!parts.length) return note('emptyPlan')
+        return h(React.Fragment,null,h('div', { className: 'mc-parts' }, parts.map(function (k) {
           return h('div', { key: k }, h('span', null, t(k === 'today' ? 'recent' : k)), rule(plan.parts[k], plan.tokens), h('b', null, fmt(plan.parts[k])))
-        }))
+        })), parts.includes('project') && note('projectHelp'))
       }
       function trend() {
         var series = data.trend || [], high = Math.max(1, ...series)
-        if (!series.length) return note('noUsage')
+        if (!series.length) return h(React.Fragment,null,row('receipts','—'),row('turnIn','—'),row('output','—'),note('noUsage'))
         var points = series.map(function (v, i) { return [5 + 270 * i / Math.max(1, series.length - 1), 58 - 50 * v / high] })
         return h(React.Fragment, null,
           h('svg', { viewBox: '0 0 280 64', className: 'mc-spark', role: 'img', 'aria-label': t('trend') + ': ' + series.join(', ') },
             h('path', { d: 'M0 8H280 M0 33H280 M0 58H280', fill: 'none', stroke: 'currentColor', opacity: .16 }),
             h('polyline', { points: points.join(' '), fill: 'none', stroke: 'currentColor', strokeWidth: 1.65 }),
             points.map(function (p,i) { return h('circle', { key:i, cx:p[0], cy:p[1], r:2.6, fill:'currentColor' }, h('title', null, fmt(series[i]))) })),
-          row('input', fmt(series[series.length - 1])), usage && row('output', fmt(usage.output)), note('timeline'))
+          row('input', fmt(series[series.length - 1])), row('receipts',fmt(usage?.receipts)),
+          row('turnIn',fmt(usage?.input)),row('output', fmt(usage?.output)), !usage && note('noUsage'),note('timeline'))
       }
       function section() {
         if (offline) return h(React.Fragment, null, note('offlineHint'), h('button', { type:'button', onClick:function () { setNotice(''); reload() } }, t('retry')))
@@ -1395,7 +1462,9 @@ window.__ModuleLoader__.load({
           row('configured', t(mode) + ' · ' + fmt(settings.budget)), presets(), slider(), note('help'), note('scope'))
         if (tab === 'tokens') return h(React.Fragment, null,
           row('applied', plan ? t(plan.mode) + ' · ' + fmt(plan.tokens) + ' / ' + fmt(plan.budget) : '—'), distribution(),
-          slider(), note('rates'), plan && plan.items && h('details', null,
+          data.estimates && row('admitted',fmt(data.estimates.admitted)),
+          data.estimates && row('searchEstimate',fmt(data.estimates.search)),data.estimates && row('expandEstimate',fmt(data.estimates.expand)),
+          slider(), note('rates'), plan && plan.items && plan.items.length>0 && h('details', null,
             h('summary', null, t('included') + ' · ' + plan.items.length),
             plan.items.map(function (item) { return h('div', { className: 'mc-row', key: item.id }, h('span', null, item.label), h('b', null, '≈ ' + item.tokens)) })))
         if (tab === 'engine') return h(React.Fragment, null,
@@ -1455,6 +1524,83 @@ window.__ModuleLoader__.load({
      * `<div data-slot-error>`（用户看到的就是「点了没反应」）。所以自己先抓住，
      * 把错误文本回报给宿主，并且渲染成一张看得见的报错卡。
      */
+    function validManagerWatch(tags) {
+      return Array.isArray(tags) && tags.every(validGeneration) && new Set(tags).size === tags.length
+    }
+    function managerCanKeep(previous, fresh) {
+      if (!validManagerWatch(previous) || !validManagerWatch(fresh)) return false
+      var present = new Set(fresh)
+      return previous.every(function (stamp) { return present.has(stamp) })
+    }
+    function managerAccepts(scene, node, id) {
+      if (!scene || !node || !id || node.id!==id || node.scope!=='self' || !validGeneration(node.watchTag)) return false
+      var row = scene.atomById?.get(id)
+      return !!row && row.kind===node.kind && row.level===node.level && scene.watch?.has(node.watchTag)===true
+    }
+    function managerOwnSave(previous, fresh, receipt) {
+      if (!receipt || ![receipt.before,receipt.after].every(validGeneration) || receipt.before===receipt.after) return false
+      return validManagerWatch(previous) && validManagerWatch(fresh) && previous.includes(receipt.before) &&
+        fresh.includes(receipt.after) && !fresh.includes(receipt.before) &&
+        managerCanKeep(previous.filter(function (tag) { return tag!==receipt.before }),fresh)
+    }
+    function recordSourceText(node, readOnly) {
+      return !readOnly && node?.scope==='self' && node.level===0 && !node.forgotten && !node.editedAt &&
+        validGeneration(node.editRevision) && typeof node.raw==='string' ? node.raw : ''
+    }
+    function recordChanges(node, form) {
+      var patch = {}
+      for (var key of ['title','text','impression','importance']) {
+        if (key==='impression' && node.kind!=='person') continue
+        var value = key==='importance' ? Number(form[key]) : form[key]
+        if (value!==node[key]) patch[key]=value
+      }
+      return patch
+    }
+    function sourceLabel(source) {
+      if (!source.full) return source.level===2 ? '关键词' : '摘要'
+      return source.sourceKind==='raw' ? '留存原话' : mcText(source.sourceKind==='edited'?'recordEdited':'recordBody')
+    }
+    function recordLocator(snapshot, record, horizon) {
+      if (snapshot?.view !== 'desktop' || horizon || !record || record.kind==='promise' || record.rawLevel !== 0 || record.forgotten ||
+          ![record.sourceId,snapshot.generation,snapshot.contentStamp].every(validGeneration)) return null
+      return {locate:record.sourceId,generation:snapshot.generation,contentStamp:snapshot.contentStamp}
+    }
+    // Invalidating this boundary unmounts the entire manager, including its
+    // canvas, drawers and editor. No stale response can reopen the old tree.
+    function ManagerGate(props) {
+      var [notice,setNotice] = useState(props.locator ? 'recordCheck' : '')
+      var [receipt,setReceipt] = useState(null)
+      var alive = useRef(false), control = useRef(null)
+      var invalidate = useCallback(function (reason) {
+        if (!alive.current) return
+        setReceipt(null); setNotice(reason || 'recordChanged')
+      }, [])
+      useLayoutEffect(function () {
+        alive.current = true
+        var request = new AbortController()
+        if (props.locator) {
+          timedAtlasRead(request.signal, async function (signal) {
+            var response = await fetch(API + '/node?scope=self&' + new URLSearchParams(props.locator), {signal:signal,cache:'no-store'})
+            if (!response.ok) return null
+            return response.json()
+          },8000).then(function (data) {
+            if (request.signal.aborted) return
+            if (data?.ok !== true || typeof data.id !== 'string' || !data.id || !validGeneration(data.editRevision)) return invalidate()
+            setReceipt({id:data.id,revision:data.editRevision}); setNotice('')
+          }).catch(function () { if (!request.signal.aborted) invalidate('recordOffline') })
+        }
+        return function () { alive.current = false; request.abort() }
+      }, [])
+      useLayoutEffect(function () { if (notice) control.current?.focus({preventScroll:true}) },[notice])
+      if (!notice) return h(MemoryStar,{...props,initialRecord:receipt,invalidate:invalidate})
+      var busy = notice === 'recordCheck'
+      var buttonStyle = {padding:'7px 12px',background:'var(--dsw-alias-bg-layer-1)',border:'1px solid var(--dsw-alias-border-l2)',borderRadius:'7px',color:'var(--dsw-alias-label-primary)',cursor:'pointer'}
+      return h('section',{role:busy?'status':'alert',style:{display:'grid',flex:'1 1 auto',alignContent:'center',justifyItems:'center',gap:14,padding:24,textAlign:'center',color:'var(--dsw-alias-label-primary)',background:'var(--dsw-alias-bg-base)'}},
+        h('strong',null,mcText('atlasTitle')),h('span',null,mcText(notice)),
+        busy ? h('progress',{'aria-label':mcText(notice)}) : h('button',{type:'button',style:buttonStyle,ref:control,onClick:props.reread},mcText('recordReload')),
+        h('button',{type:'button',style:buttonStyle,onClick:props.backToAtlas},mcText('atlasBack')))
+    }
+
     function MemoryStar(props) {
       try {
         return MemoryStarBody(props)
@@ -1496,7 +1642,7 @@ window.__ModuleLoader__.load({
       var regionEntryRef = useRef(null)
       var regionLoadingRef = useRef(null)
       // 档案卡关掉只是收起卡，不等于解除固定（固定由单击/再单击/点空处控制）
-      var [cardClosed, setCardClosed] = useState(true)
+      var [cardClosed, setCardClosed] = useState(!props.initialRecord)
       var pointerRef = useRef({ x: 0, y: 0, inside: false })
       var dragRef = useRef(null)
       var timeRef = useRef(0)
@@ -1533,14 +1679,12 @@ window.__ModuleLoader__.load({
       var toolsDetailsRef = useRef(null)
       var toolsPopRef = useRef(null)
       var consoleLaunch = useRef(null)
-      // 抽屉在情绪屏（以及切归属后画布还没有场景时）要自己取一份同归属的只读列表：
-      // 不走 load —— load 会改主视图、时钟和相机，情绪屏上那一份就白看了
-      var [drawerScene, setDrawerScene] = useState(null)
-      var [drawerPending, setDrawerPending] = useState(false)
+      // The mood drawer and the canvas share one versioned graph and one watch.
       var [regionIndex, setRegionIndex] = useState(null)
       var [detailError, setDetailError] = useState('')
       var [peekDays, setPeekDays] = useState(null)
-      var [selected, setSelected] = useState(null)
+      var [selected, setSelected] = useState(props.initialRecord?.id || null)
+      var initialRevision = useRef(props.initialRecord)
       var [detail, setDetail] = useState(null)
       var [detailPending, setDetailPending] = useState(false)
       var [detailVersion, setDetailVersion] = useState(0)
@@ -1675,7 +1819,7 @@ window.__ModuleLoader__.load({
         // 图纸模式进来就自己转起来，不用再手动点「开始运行」
         setAuto(next === 'blueprint')
         setArchive(next === 'archive'); setRegionIndex(null)
-        setArchiveDrawer(false); setDaySheet(false)
+        setArchiveDrawer(false); setDaySheet(false); setKbSheet(false); setOldSheet(false); setMoodHover(null)
         if (next !== 'blueprint' || regionIndex !== null) setSelected(null)
         // 从情绪/档案回到图谱：先把相机放回正中，再重新勾勒一遍（从别处回来不算重进）
         if (next === 'overview' && !days && !moodEntry) {
@@ -1767,22 +1911,88 @@ window.__ModuleLoader__.load({
       }, [])
 
       // —— 取数据 ——
-      var load = useCallback(function (refresh, at, preview, owner) {
+      var watchRef = useRef(null), watchCheck = useRef(null), graphController = useRef(null)
+      useLayoutEffect(function () {
+        var root = rootRef.current, disposed = false, timer = 0, current = null, obscured = false
+        function cover(on) {
+          if (!root) return
+          root.inert = on; root.style.visibility = on ? 'hidden' : ''
+          obscured = on
+        }
+        async function check() {
+          if (disposed || document.hidden || current || !watchRef.current) return
+          clearTimeout(timer)
+          var request = current = new AbortController(), expected = watchRef.current
+          try {
+            var data = await timedAtlasRead(request.signal, async function (signal) {
+              var r = await fetch(API + '/graph?scope=self&watch=1' + (expected.preview ? '&at=' + expected.at : ''),{cache:'no-store',signal:signal})
+              if (!r.ok) throw Error('offline')
+              return r.json()
+            },8000)
+            if (disposed || request.signal.aborted || expected !== watchRef.current) return
+            if (data?.ok !== true || data.scope !== 'self' || !managerCanKeep(expected.tags,data.watch)) { cover(true); props.invalidate(); return }
+            expected.tags = data.watch
+            if (!document.hidden && obscured) cover(false)
+          } catch (_) {
+            if (!disposed && !request.signal.aborted && expected === watchRef.current) { cover(true); props.invalidate('recordOffline') }
+          } finally {
+            if (current === request) current = null
+            if (!disposed && !document.hidden && !current) { clearTimeout(timer); timer = setTimeout(check,5500) }
+          }
+        }
+        function visibility() {
+          clearTimeout(timer); current?.abort(); current = null
+          if (document.hidden) cover(true)
+          else if (watchRef.current) void check()
+          else if (!graphController.current) cover(false)
+        }
+        watchCheck.current = function (pause) {
+          current?.abort(); current=null; clearTimeout(timer)
+          if (!pause) void check()
+        }
+        document.addEventListener('visibilitychange',visibility)
+        if (document.hidden) cover(true)
+        return function () {
+          disposed = true; watchCheck.current = null; clearTimeout(timer); current?.abort(); graphController.current?.abort()
+          document.removeEventListener('visibilitychange',visibility)
+        }
+      }, [])
+      var load = useCallback(function (refresh, at, preview, owner, receipt) {
         var request = ++graphRequest.current
+        if (receipt) watchCheck.current?.(true)
+        graphController.current?.abort()
+        var controller = graphController.current = new AbortController()
         setPending(true)
         setError('')
         // 取数和描线并行：先在固定岛位上起笔，数据到了再由同一支笔把正片带出来
-        if (!preview && !at) ink.map({ scope: owner, readOnly: false, scene: null, view: null, epoch: viewRef.current.mapEpoch })
-        else ink.orbit({ scope: owner, scene: null })
+        if (!currentModeRef.current.mood) {
+          if (!preview && !at) ink.map({ scope: owner, readOnly: false, scene: null, view: null, epoch: viewRef.current.mapEpoch })
+          else ink.orbit({ scope: owner, scene: null })
+        }
         var param = '?scope=' + owner + (preview || at ? '&at=' + at : refresh ? '&refresh=1' : '')
-        return fetch(API + '/graph' + param)
-          .then(function (response) { return response.json() })
+        return timedAtlasRead(controller.signal,async function (signal) {
+            var response = await fetch(API + '/graph' + param,{signal:signal,cache:'no-store'})
+            if (!response.ok) throw Error('graph')
+            return response.json()
+          },20000)
           .then(function (json) {
-            if (request !== graphRequest.current) return null
+            if (controller.signal.aborted || request !== graphRequest.current) return null
             if (!json || !json.ok) throw new Error(json && json.error === 'owner required' ? '请在已登录的 DSH 桌面窗口打开记忆图谱。' : '读取失败')
             if (json.scope !== owner) throw new Error('记录范围不匹配，请重试。')
+            if (owner !== 'self' || !validManagerWatch(json.watch)) throw Error('graph watch')
+            var old = watchRef.current
+            if (old && old.at === at && old.preview === preview && !managerCanKeep(old.tags,json.watch)) {
+              if (preview || !managerOwnSave(old.tags,json.watch,receipt)) setArchiveDrawer(false)
+              setDaySheet(false); setZoneOpen(null); setCoreOpen(false)
+              setPersonOpen(false); setPromiseOpen(false); setPersonForm(null); setOldSheet(false); setHud({hoverId:null})
+              timeCache.current.clear(); setDetail(null); detailEpochRef.current += 1
+              setDetailVersion(function (n) { return n+1 })
+            }
+            watchRef.current = {tags:json.watch,at:at,preview:preview}
+            void watchCheck.current?.()
             var next = layoutScene(json)
             setGraph({ key: owner + ':' + (at || 0) + ':' + Boolean(preview || at), scene: next })
+            if (currentModeRef.current.mood) { setPending(false); return next }
             // 这里只交数据，不再第二次起笔：过渡实例在请求发起时已经建好，
             // 由它自己等这一帧真画出来再交叠（重复 begin 会把起点重置、把描线掐断）
             // 图纸模式：整张盘放大一档，安全区 / 消散区这两块带子才看得清
@@ -1797,7 +2007,10 @@ window.__ModuleLoader__.load({
             return next
           })
           .catch(function (error2) {
-            if (request !== graphRequest.current) return null
+            if (controller.signal.aborted || request !== graphRequest.current) return null
+            setGraph(null); setDetail(null); scopedRef.current=null
+            timeCache.current.clear(); detailEpochRef.current += 1; ink.cancel(); syncCoreTrace(null)
+            props.invalidate('recordOffline')
             setError(String((error2 && error2.message) || error2))
             setPending(false)
             return null
@@ -1805,22 +2018,22 @@ window.__ModuleLoader__.load({
       }, [])
 
       useEffect(function () {
-        if (!radar) load(false, atDays, readOnly, scope)
-        return function () { graphRequest.current += 1 }
-      }, [scope, radar, atDays, readOnly, load])
+        load(false, atDays, readOnly, scope)
+        return function () { graphRequest.current += 1; graphController.current?.abort() }
+      }, [scope, atDays, readOnly, load])
 
-      function reloadCurrent() {
+      function reloadCurrent(receipt) {
         var current = currentModeRef.current
         timeCache.current.clear()
         setPreviewVersion(function (version) { return version + 1 })
-        if (current.mood) { setGraph(null); return Promise.resolve(null) }
-        return load(true, current.at, current.readOnly, current.scope)
+        return load(true, current.at, current.readOnly, current.scope,
+          validGeneration(receipt?.before) && validGeneration(receipt?.after) ? receipt : null)
       }
       function acceptDetail(node) {
         var current = currentModeRef.current
         if (node && !current.readOnly && current.scope === scope && current.cardOpen && current.selected === node.id) {
-          detailModeRef.current = current.graphKey
-          setDetail(node)
+          detailEpochRef.current += 1
+          setDetail(null); setDetailPending(true)
         }
       }
 
@@ -1859,24 +2072,35 @@ window.__ModuleLoader__.load({
         setDetailError('')
         var open = !!selected && !cardClosed && !radar
         setDetailPending(open)
-        if (!open) return
+        if (!open || !scopedScene) return
+        if (!scopedScene.atomById.has(selected)) {
+          setDetailPending(false)
+          if (readOnly) setDetailError('这条记录不在当前推演范围内。')
+          else props.invalidate()
+          return
+        }
         var controller = new AbortController()
         var epoch = detailEpochRef.current
-        fetch(API + '/node?scope=' + scope + '&id=' + encodeURIComponent(selected) + (readOnly ? '&at=' + atDays : ''), { signal: controller.signal })
-          .then(function (response) { return response.json() })
+        var pinned = !readOnly && scope==='self' && initialRevision.current?.id===selected ? initialRevision.current.revision : ''
+        timedAtlasRead(controller.signal,async function (signal) {
+            var response = await fetch(API + '/node?scope=' + scope + '&id=' + encodeURIComponent(selected) + (readOnly ? '&at=' + atDays : '') + (pinned ? '&revision='+pinned : ''), {signal:signal,cache:'no-store'})
+            if (response.status===401 || response.status===403) throw Error('denied')
+            return response.json()
+          },8000)
           .then(function (json) {
             var current = currentModeRef.current
             if (controller.signal.aborted || epoch !== detailEpochRef.current || !current.cardOpen || current.mood || current.selected !== selected || current.graphKey !== graphKey) return
-            if (json && json.ok && json.node && json.node.scope === scope && json.node.id === selected) { detailModeRef.current = graphKey; setDetail(json.node) }
-            else if (json && json.error === 'no such atom') setDetailError('这条记忆已经不在星图里了（被遗忘、合并或删除），没有可读内容。')
-            else setDetailError('这条档案当前没有可读取的详情。')
+            if (pinned && (json?.ok!==true || json.node?.editRevision!==pinned || json.node?.level!==0)) return props.invalidate()
+            if (scopedRef.current!==scopedScene) return
+            if (json?.ok!==true || !managerAccepts(scopedScene,json.node,selected)) return props.invalidate()
+            initialRevision.current=null; detailModeRef.current = graphKey; setDetail(json.node)
             setDetailPending(false)
           })
           .catch(function () {
-            if (!controller.signal.aborted && epoch === detailEpochRef.current) { setDetailError('档案读取失败。'); setDetailPending(false) }
+            if (!controller.signal.aborted && epoch === detailEpochRef.current) { setDetail(null); setDetailPending(false); props.invalidate('recordOffline') }
           })
         return function () { controller.abort() }
-      }, [selected, cardClosed, radar, graphKey, detailVersion])
+      }, [selected, cardClosed, radar, graphKey, detailVersion, scopedScene])
 
       // —— 画布：动画 + 交互 ——
       useEffect(function () {
@@ -2066,21 +2290,10 @@ window.__ModuleLoader__.load({
         return function () { ink.cancel() }
       }, [radar, scope])
 
-      // 抽屉自己取一份同归属档案：只读 GET /graph，不碰主视图、时钟、相机
+      // Opening from mood refreshes the shared baseline without moving the camera.
       useEffect(function () {
-        if (!archiveDrawer || !radar) { setDrawerScene(null); setDrawerPending(false); return }
-        var controller = new AbortController()
-        setDrawerPending(true)
-        fetch(API + '/graph?scope=' + scope, { signal: controller.signal })
-          .then(function (response) { return response.json() })
-          .then(function (json) {
-            if (!json || !json.ok || json.scope !== scope) throw new Error('读取失败')
-            setDrawerScene(layoutScene(json))
-            setDrawerPending(false)
-          })
-          .catch(function () { if (!controller.signal.aborted) setDrawerPending(false) })
-        return function () { controller.abort() }
-      }, [archiveDrawer, radar, scope])
+        if (archiveDrawer && radar && scopedRef.current && !pendingRef.current) void reloadCurrent()
+      }, [archiveDrawer, radar])
 
       // 布局一变描线坐标就失效；卸载时也不能把画布留在页面上
       useEffect(function () {
@@ -2564,7 +2777,7 @@ window.__ModuleLoader__.load({
 
       var mode = readOnly ? 'blueprint' : (selected || archive || regionIndex !== null ? 'archive' : 'overview')
       var recordOpen = !radar && !!selected && !cardClosed
-      var visibleDetail = recordOpen && detail && selected === detail.id && detailModeRef.current === graphKey ? detail : null
+      var visibleDetail = recordOpen && detailModeRef.current === graphKey && managerAccepts(scopedScene,detail,selected) ? detail : null
       var indexOpen = !radar && archive && !selected
       var region = !readOnly && !radar && regionIndex !== null && scopedScene ? fieldLayout(scopedScene).islands[regionIndex] : null
       var regionVisible = !!region && !recordOpen && !promiseOpen
@@ -2851,7 +3064,7 @@ window.__ModuleLoader__.load({
           ? { position: 'fixed', inset: 0, width: '100%', height: '100%', minHeight: 0, margin: 0, overflow: 'hidden', background: classicSkin ? 'var(--mb-paper)' : '#e8ece9', zIndex: 10000 }
           : overlay
           ? { position: 'fixed', left: overlay.left, top: overlay.top, right: overlay.right, bottom: overlay.bottom, width: 'auto', height: 'auto', minHeight: '0px', overflow: 'hidden', background: classicSkin ? 'var(--mb-paper)' : '#e8ece9', zIndex: 5 }
-          : { position: 'relative', width: '100%', height: '100%', minHeight: '520px', overflow: 'hidden', background: classicSkin ? 'var(--mb-paper)' : '#e8ece9', marginTop: '0px' },
+          : { position: 'relative', width: '100%', height: '100%', overflow: 'hidden', background: classicSkin ? 'var(--mb-paper)' : '#e8ece9', marginTop: '0px' },
         'data-ms-build': BUILD,
         'data-ms-mode': overlay ? 'overlay' : 'flow',
         'data-ms-full': full ? '1' : '0',
@@ -3059,6 +3272,8 @@ window.__ModuleLoader__.load({
 
         visibleDetail ? h(DetailCard, {
           key: detail.id + ':' + atDays + ':' + readOnly,
+          invalidate: props.invalidate,
+          onToast: setToast,
           node: detail,
           readOnly: readOnly,
           onPreview: function () { openAtlas('blueprint', 100) },
@@ -3098,7 +3313,7 @@ window.__ModuleLoader__.load({
             if (reread && !current.readOnly && current.scope === scope && current.selected === detail.id) {
               setDetailVersion(function (version) { return version + 1 })
             }
-            reloadCurrent()
+            reloadCurrent(node ? {before:detail.watchTag,after:node.watchTag} : null)
           },
           onClose: function () { closeRecord(true) },
           closeLabel: region ? '返回区域档案' : undefined,
@@ -3164,16 +3379,14 @@ window.__ModuleLoader__.load({
 
         archiveDrawer ? h(ArchiveDrawer, {
           open: true,
+          invalidate: props.invalidate,
           scope: scope,
           at: readOnly ? atDays : 0,
           readOnly: readOnly,
           version: detailVersion,
-          scene: radar ? (drawerScene || scopedScene) : scopedScene,
-          items: (function () {
-            var live = radar ? (drawerScene || scopedScene) : scopedScene
-            return live ? archiveItems(live, filter, readOnly) : []
-          })(),
-          pending: radar ? (drawerPending && !drawerScene) : (pending || !scopedScene),
+          scene: scopedScene,
+          items: scopedScene ? archiveItems(scopedScene, filter, readOnly) : [],
+          pending: pending || !scopedScene,
           onClose: function () {
             setArchiveDrawer(false)
             if (pinnedButtonRef.current) pinnedButtonRef.current.focus({ preventScroll: true })
@@ -3414,6 +3627,39 @@ window.__ModuleLoader__.load({
       return id
     }
 
+    // 真实分数与外侧名称各有自己的热区。只在重叠处沿两点中垂线截开，
+    // 不把低分顶点挪走。多个零分共用圆心时按轴方向分区，名称仍各自可选。
+    function moodTargets(values, coord, paper) {
+      var sites = values.map(function (v, i) { return v === null ? null : coord(i, v / 100) })
+        .concat(values.map(function (_, i) { return coord(i, paper ? 236 / 186 : 1.25) }))
+      return sites.map(function (p, i) {
+        if (!p) return null
+        var dx = i < values.length ? 16 : paper ? 43 : 37, dy = i < values.length ? 16 : paper ? 32 : 22
+        var poly = [[-dx,-dy],[dx,-dy],[dx,dy],[-dx,dy]]
+        sites.forEach(function (q, j) {
+          if (!q || j === i || !poly.length) return
+          var x = q[0] - p[0], y = q[1] - p[1], limit = (x*x + y*y) / 2
+          if (limit === 0) {
+            var u = coord(i, 1), v = coord(j, 1)
+            x = v[0] - u[0]; y = v[1] - u[1]
+          }
+          if (Math.abs(x)*dx + Math.abs(y)*dy <= limit) return
+          var cut = []
+          poly.forEach(function (b, k) {
+            var a = poly[(k + poly.length - 1) % poly.length]
+            var da = a[0]*x + a[1]*y - limit, db = b[0]*x + b[1]*y - limit
+            if ((da <= 0) !== (db <= 0)) {
+              var t = da / (da - db)
+              cut.push([a[0] + t*(b[0]-a[0]), a[1] + t*(b[1]-a[1])])
+            }
+            if (db <= 0) cut.push(b)
+          })
+          poly = cut
+        })
+        return poly.map(function (a) { return [a[0] + p[0], a[1] + p[1]] })
+      })
+    }
+
     function MoodSheet(props) {
       var [data, setData] = useState(null), [error, setError] = useState(false), [retry, setRetry] = useState(0)
       var [locked, setLocked] = useState(8)
@@ -3425,14 +3671,28 @@ window.__ModuleLoader__.load({
       var setHover = props.onHover || function () {}
       var cursor = props.cursor === undefined ? null : props.cursor
       var setCursor = props.onCursor || function () {}
+      var dimNoteRef = useRef(null)
+      useEffect(function () {
+        if (!openDim || !dimNoteRef.current || typeof dimNoteRef.current.scrollIntoView !== 'function') return
+        // 只把展开的说明滚到最近可见处，不调用 focus，键盘焦点留在触发控件上。
+        dimNoteRef.current.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      }, [openDim])
       useEffect(function () {
         var controller = new AbortController()
         var alive = true
         setError(false); setData(null)
-        fetch(API + '/heart/history?scope=' + props.scope + '&days=7', { signal: controller.signal })
-          .then(function (r) { if (!r.ok) throw new Error('history'); return r.json() })
-          .then(function (json) { if (!alive) return; if (json && json.ok && json.scope === props.scope) setData(json); else setError(true) })
-          .catch(function () { if (alive && !controller.signal.aborted) setError(true) })
+        // 请求和响应解析都受同一次超时约束；超时或失败后保留重试按钮，不写入半截数据。
+        timedAtlasRead(controller.signal, async function (signal) {
+          var response = await fetch(API + '/heart/history?scope=' + props.scope + '&days=7', { signal: signal })
+          if (!response.ok) throw new Error('history')
+          return response.json()
+        }, 15000).then(function (json) {
+          if (!alive || controller.signal.aborted) return
+          if (json && json.ok && json.scope === props.scope) setData(json)
+          else setError(true)
+        }).catch(function () {
+          if (alive && !controller.signal.aborted) setError(true)
+        })
         return function () { alive = false; controller.abort() }
       }, [props.scope, retry])
 
@@ -3472,7 +3732,17 @@ window.__ModuleLoader__.load({
       var outOfWindow = !!data && !error && !sample && newestAt !== null && newestAt < windowStart.getTime()
       var noRecord = !!data && !error && newestAt === null
       var active = hover === null ? locked : hover
-      function value(obj, i) { var raw = obj && obj[RADAR_AXES[i][0]]; return raw == null || !Number.isFinite(Number(raw)) ? null : Math.round(clamp(Number(raw), 0, 100)) }
+      function toggleDim(i) {
+        var key = RADAR_AXES[i][0]
+        setLocked(i); setOpenDim(openDim === key ? null : key)
+      }
+      function toggleFromKey(i, event) {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleDim(i) }
+      }
+      function value(obj, i) {
+        var raw = obj && obj[RADAR_AXES[i][0]]
+        return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 && raw <= 100 ? Math.round(raw) : null
+      }
       function coord(i, r) { var a = 2 * Math.PI * i / 9 - Math.PI / 2; return [270 + 132 * r * Math.cos(a), 175 + 132 * r * Math.sin(a)] }
       function pair(p) { return p[0].toFixed(1) + ',' + p[1].toFixed(1) }
       function poly(r) { return RADAR_AXES.map(function (_, i) { return pair(coord(i, r)) }).join(' ') }
@@ -3494,15 +3764,18 @@ window.__ModuleLoader__.load({
         chart.push(h('text', { key: 'ringtxt' + r, x: 283, y: 175 - 132 * r + 8, fill: 'var(--muted)', fontSize: 12, textAnchor: 'start', fontFamily: 'var(--mono)' }, String(r * 100)))
       })
       RADAR_AXES.forEach(function (axis, i) {
-        var ex = coord(i, 1.1), lb = coord(i, 1.25), v = value(drives, i)
+        var ex = coord(i, 1.1), lb = coord(i, 1.25)
         chart.push(h('line', { key: 'axis' + i, x1: 270, y1: 175, x2: ex[0], y2: ex[1], stroke: 'var(--blue)', opacity: .28, strokeDasharray: '2 4', strokeWidth: 1 }))
         chart.push(h('text', {
           key: 'axl' + i, x: lb[0], y: lb[1], fill: 'var(--blue-deep)', fontSize: 14, fontWeight: i === active ? 700 : 600,
           textAnchor: 'middle', dominantBaseline: 'middle', fontFamily: 'var(--sans)',
         }, axis[1]))
-        if (v !== null) chart.push(h('circle', { key: 'dot' + i, cx: coord(i, v / 100)[0], cy: coord(i, v / 100)[1], r: i === active ? 4.6 : 3, fill: i === active ? 'var(--blue)' : 'var(--paper-plate)', stroke: 'var(--blue)', strokeWidth: 1.4 }))
       })
       var values = RADAR_AXES.map(function (_, i) { return value(drives, i) })
+      var targets = moodTargets(values, coord)
+      function targetShape(i) {
+        return targets[i] ? h('polygon', { points: targets[i].map(pair).join(' '), fill: 'transparent', pointerEvents: 'all' }) : null
+      }
       if (values.every(function (v) { return v !== null })) {
         var outline = values.map(function (v, i) { return pair(coord(i, v / 100)) }).join(' ')
         chart.push(h('polygon', { key: 'shape', points: outline, fill: 'var(--blue)', fillOpacity: .10, stroke: 'var(--blue)', strokeWidth: 1.8, strokeLinejoin: 'round' }))
@@ -3511,21 +3784,51 @@ window.__ModuleLoader__.load({
       var ax = coord(active, 1.1)
       chart.push(h('line', { key: 'leader0', x1: 270, y1: 175, x2: ax[0], y2: ax[1], stroke: 'var(--blue)', opacity: .7, strokeDasharray: '3 3', strokeWidth: 1 }))
       var av = value(drives, active)
-      if (av !== null) {
-        var avp = coord(active, av / 100)
-        chart.push(inkRing(avp[0], avp[1], 12, .2, .92, 1.3, 'lock1'))
-        chart.push(inkRing(avp[0] + 1, avp[1], 16, .51, .48, 1, 'lock2'))
-        var right = avp[0] > 300 ? -1 : 1
-        var anchor = right === 1 ? 'start' : 'end'
-        var off = avp[1] < 115 ? 22 : -22
+      var avp = av === null ? null : coord(active, av / 100)
+      var right = avp && avp[0] > 300 ? -1 : 1
+      var anchor = right === 1 ? 'start' : 'end'
+      var off = avp && avp[1] < 115 ? 22 : -22
+      if (avp) {
+        var sites = values.map(function (v,i) { return v === null ? null : coord(i, v / 100) })
+          .concat(values.map(function (_,i) { return coord(i, 1.25) })).filter(Boolean)
+        var side = [[right,off],[right,-off],[-right,off],[-right,-off]].find(function (p) {
+          var x = avp[0] + p[0]*60, y = avp[1] + p[1] - 15
+          return y > 14 && y < 350 && sites.every(function (v) { return Math.abs(x-v[0]) > 32 || Math.abs(y-v[1]) > 23 })
+        })
+        if (side) { right = side[0]; off = side[1]; anchor = right === 1 ? 'start' : 'end' }
         chart.push(h('path', {
           key: 'leader1',
           d: 'M' + (avp[0] + right * 14) + ' ' + avp[1] + 'h' + (right * 26) + 'l' + (right * 27) + ' ' + off,
           fill: 'none', stroke: 'var(--blue)', opacity: .78, strokeWidth: 1,
         }))
+      }
+      RADAR_AXES.forEach(function (axis, i) {
+        var v = value(drives, i)
+        var open = openDim === axis[0]
+        var label = axis[1] + (v === null ? ' 无记录' : ' ' + v + ' 分') + '，查看这项的作用'
+        chart.push(h('g', {
+          key: 'hit' + i, className: 'm-axis-hit' + (locked === i ? ' is-on' : ''),
+          role: 'button', tabIndex: 0, 'aria-pressed': locked === i, 'aria-expanded': open,
+          'aria-controls': open ? 'm-dim-note-' + axis[0] : undefined, 'aria-label': label, title: '查看这项的作用',
+          onPointerEnter: function () { setHover(i) },
+          onFocus: function () { setHover(i) }, onBlur: function () { setHover(null) },
+          onClick: function () { toggleDim(i) },
+          onKeyDown: function (event) { toggleFromKey(i, event) },
+        },
+          targetShape(i), targetShape(i + values.length)))
+      })
+      if (avp) {
+        var leadOpen = openDim === RADAR_AXES[active][0]
         chart.push(h('text', {
-          key: 'leadtxt', x: avp[0] + right * 43, y: avp[1] + off - 9, fill: 'var(--blue-deep)', fontSize: 18, fontWeight: 700,
+          key: 'leadtxt', className: 'm-lead-score', x: avp[0] + right * 43, y: avp[1] + off - 9, fill: 'var(--blue-deep)', fontSize: 18, fontWeight: 700,
           fontFamily: 'var(--mono)', textAnchor: anchor, stroke: 'var(--paper)', strokeWidth: 4, paintOrder: 'stroke',
+          role: 'button', tabIndex: 0, focusable: 'true', 'aria-pressed': locked === active, 'aria-expanded': leadOpen,
+          'aria-controls': leadOpen ? 'm-dim-note-' + RADAR_AXES[active][0] : undefined,
+          'aria-label': RADAR_AXES[active][1] + ' ' + av + ' 分，查看这项的作用', title: '查看这项的作用',
+          onPointerEnter: function () { setHover(active) },
+          onFocus: function () { setHover(active) }, onBlur: function () { setHover(null) },
+          onClick: function () { toggleDim(active) },
+          onKeyDown: function (event) { toggleFromKey(active, event) },
         }, String(av)))
       }
       ;[[41, 30, 22, 15], [499, 30, -22, 15], [41, 324, 22, -15], [499, 324, -22, -15]].forEach(function (c, i) {
@@ -3569,7 +3872,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'm-layout' },
           h('section', { className: 'm-figure', 'aria-label': '九维情绪轮廓' },
             h('div', { className: 'm-section-tag' }, h('b', null, '01 / 九维轮廓'), h('span', null, '0 — 100')),
-            h('svg', { viewBox: '0 0 540 365', role: 'img', 'aria-label': '九维情绪轮廓，数值见右侧情绪刻度表' },
+            h('svg', { viewBox: '0 0 540 365', role: 'group', 'aria-label': '九维情绪轮廓，可点选维度查看右侧情绪刻度表', onPointerLeave: function () { setHover(null) } },
               h('defs', null,
                 h('pattern', { id: 'm-dots', width: 5, height: 5, patternUnits: 'userSpaceOnUse' },
                   h('circle', { cx: 1, cy: 1, r: .8, fill: 'currentColor', opacity: .45 }))),
@@ -3582,20 +3885,20 @@ window.__ModuleLoader__.load({
             h('div', { className: 'm-state' },
               h('strong', { role: 'status' }, error ? '情绪记录读取失败' : !data ? '正在读取情绪记录…' : outOfWindow ? '最近记录超出七天窗口' : noRecord ? '这七天没有情绪记录' : modeText),
               error ? h('button', { type: 'button', className: 'ms-btn', onClick: function () { setRetry(retry + 1) } }, '重试') :
-                h('span', null, outOfWindow ? fmtTime(newestAt) : sample ? '该时刻心境' : '')),
+                h('span', null, outOfWindow ? fmtTime(newestAt) : sample ? '当天最新一条 · 非日均' : '')),
+            h('div', { className: 'm-mood-basis', role: 'note' },
+              h('strong', null, '读数口径'),
+              h('span', null, '这里取当天可用的最后一条记录。主图谱显示当天返回样本的平均值，记录密集时会抽样。')),
+            h('details', { className: 'm-mood-fine' },
+              h('summary', null, '细则'),
+              h('p', null, '桌面事件增量不是固定值：同类事件短时间内重复会递减；委屈和期待不按同类次数减弱，各自随心跳回落；疲惫越高新增越少。联动在心跳结算时看未取整的值，页面分数只是取整后的显示。桌面助手使用平静、委屈、害怕、回避四种基调，不按这张表里的分数逐项改变说话方式。')),
             h('table', { className: 'm-table' },
               h('thead', null, h('tr', null, h('th', { scope: 'col' }, '维度'), h('th', { scope: 'col' }, '刻度'), h('th', { scope: 'col' }, '读数'))),
               h('tbody', null, RADAR_AXES.map(function (axis, i) {
                 var v = value(drives, i)
-                var note = DRIVE_NOTE[axis[0]]
+                var engineNote = MOOD_FIELD_NOTE[axis[0]] || { link: '', desktop: '' }
                 var open = openDim === axis[0]
-                // 这一维此刻落在哪一档：高 / 低 / 中间（中间不谈语气变化）
-                var band = ''
-                if (note) {
-                  if (note.highAt && v !== null && v >= note.highAt) band = 'high'
-                  else if (note.lowAt && v !== null && v <= note.lowAt) band = 'low'
-                }
-                var toggle = function () { setLocked(i); setOpenDim(open ? null : axis[0]) }
+                var label = axis[1] + (v === null ? ' 无记录' : ' ' + v + ' 分') + '，查看这项的作用'
                 return h(React.Fragment, { key: axis[0] },
                   h('tr', {
                     className: (i === active ? 'on ' : '') + (open ? 'is-open' : '') || undefined,
@@ -3604,25 +3907,29 @@ window.__ModuleLoader__.load({
                     h('th', { scope: 'row' },
                       h('button', {
                         type: 'button', 'aria-pressed': locked === i, 'aria-expanded': open,
-                        title: '点开看这一维有什么用',
+                        'aria-controls': open ? 'm-dim-note-' + axis[0] : undefined,
+                        title: '查看这项的作用',
                         onFocus: function () { setHover(i) }, onBlur: function () { setHover(null) },
-                        onClick: toggle,
-                        'aria-label': axis[1] + (v === null ? ' 无记录' : ' ' + v + ' 分') + '，点开看这一维有什么用',
+                        onClick: function () { toggleDim(i) },
+                        'aria-label': label,
                       }, h('span', null, String(i + 1).padStart(2, '0')), axis[1],
                       h('i', { className: 'm-dim-plus', 'aria-hidden': 'true' }, open ? '−' : '+'))),
                     h('td', null, v === null ? null : h('span', { className: 'm-track', 'aria-hidden': 'true' }, h('i', { style: { '--value': v + '%', width: v + '%' } }))),
-                    h('td', null, h('b', null, v === null ? '—' : String(v).padStart(2, '0')))),
+                    h('td', null, h('button', {
+                      type: 'button', className: 'm-score',
+                      'aria-pressed': locked === i, 'aria-expanded': open,
+                      'aria-controls': open ? 'm-dim-note-' + axis[0] : undefined,
+                      title: '查看这项的作用', 'aria-label': label,
+                      onFocus: function () { setHover(i) }, onBlur: function () { setHover(null) },
+                      onClick: function () { toggleDim(i) },
+                    }, v === null ? '—' : String(v).padStart(2, '0')))),
                   // 用法说明：平常收在行底下不占地方，点开这一维才展开
-                  open ? h('tr', { className: 'm-dim-row' },
+                  open ? h('tr', { className: 'm-dim-row', ref: dimNoteRef },
                     h('td', { colSpan: 3 },
-                      h('div', { className: 'm-dim-note' },
-                        note && note.highAt ? h('p', { className: band === 'high' ? 'is-on' : '' },
-                          h('i', null, '高'), note.high, h('em', null, '≥' + note.highAt)) : null,
-                        note && note.lowAt ? h('p', { className: band === 'low' ? 'is-on' : '' },
-                          h('i', null, '低'), note.low, h('em', null, '≤' + note.lowAt)) : null,
-                        (!note || (!note.highAt && !note.lowAt))
-                          ? h('p', null, h('i', null, '高低'), '这一维只影响整体基调，不单独指挥语气。') : null,
-                        h('p', { className: 'm-dim-what' }, h('i', null, '是什么'), axis[2] || '')))) : null)
+                      h('div', { className: 'm-dim-note', id: 'm-dim-note-' + axis[0] },
+                        h('p', { className: 'm-dim-what' }, h('i', null, '是什么'), axis[2] || ''),
+                        h('p', { className: 'm-dim-engine' }, h('i', null, '联动'), '心跳结算时看未取整的值：' + engineNote.link),
+                        h('p', { className: 'm-dim-engine' }, h('i', null, '桌面'), engineNote.desktop)))) : null)
               }))))),
 
         h('section', { className: 'm-history', 'aria-label': '七天回看' },
@@ -4217,6 +4524,9 @@ window.__ModuleLoader__.load({
       var node = props.node
       var [editing, setEditing] = useState(false)
       var [saving, setSaving] = useState(false)
+      var [problem, setProblem] = useState('')
+      var editRequest = useRef(null)
+      useLayoutEffect(function () { return function () { editRequest.current?.abort(); editRequest.current=null } },[node.id])
       var [form, setForm] = useState(null)
       var [relForm, setRelForm] = useState({ to: '', label: '' })
       var bodyRef = React.useRef(null)
@@ -4234,36 +4544,47 @@ window.__ModuleLoader__.load({
       var retention = Math.round((node.retention || 0) * 100)
       var body = node.level === 0 ? node.text : (node.level === 1 ? (node.gist || node.text) : node.text)
       var isPerson = node.kind === 'person'
+      var original = recordSourceText(node,props.readOnly)
       var relations = node.relations || []
       var people = props.people || []
 
       function startEdit() {
-        if (props.readOnly) return
+        if (props.readOnly || node.kind==='promise' || node.scope!=='self' || node.level!==0 || !validGeneration(node.editRevision)) return
+        setProblem('')
         setForm({
+          revision: node.editRevision,
           title: node.title || '',
           text: node.text || '',
           impression: node.impression || '',
-          importance: Number(node.importance) || 0.5,
+          importance: Number.isFinite(node.importance) ? node.importance : 0.5,
         })
         setEditing(true)
       }
 
-      function save() {
-        if (props.readOnly || !form) return
-        setSaving(true)
-        postJSON('/edit', {
-          id: node.id,
-          title: form.title,
-          text: form.text,
-          impression: form.impression,
-          importance: Number(form.importance),
-        }, node.scope).then(function (json) {
-          setSaving(false)
-          if (json && json.ok) {
-            setEditing(false)
-            if (props.onSaved) props.onSaved(json.node)
-          }
-        }).catch(function () { setSaving(false) })
+      async function save() {
+        if (props.readOnly || !form || saving || editRequest.current || node.kind==='promise' || node.scope!=='self' || node.level!==0) return
+        if (!validGeneration(form.revision) || node.editRevision!==form.revision) return props.invalidate()
+        var patch = recordChanges(node,form)
+        if (!Object.keys(patch).length) return setProblem('recordUnchanged')
+        var controller = editRequest.current = new AbortController()
+        setSaving(true); setProblem('')
+        try {
+          var result = await timedAtlasRead(controller.signal,async function (signal) {
+            var response = await fetch(API+'/edit?scope=self',{method:'POST',signal:signal,headers:{'content-type':'application/json'},body:JSON.stringify({
+              id:node.id,expectedRevision:form.revision,...patch
+            })})
+            return {status:response.status,json:await response.json()}
+          },12000)
+          if (controller.signal.aborted) return
+          var json=result.json
+          if (result.status===503 && json?.error==='busy') return setProblem('recordBusy')
+          if ([400,409].includes(result.status) && ['name-conflict','owner-alias','invalid'].includes(json?.error)) return setProblem('recordInvalid')
+          if ([401,403,404,409].includes(result.status)) return props.invalidate()
+          if (result.status!==200 || json?.ok!==true || json.node?.scope!=='self' || json.node.id!==node.id ||
+              !validGeneration(json.node.editRevision) || json.node.editRevision===form.revision) return props.invalidate('recordSaveUnknown')
+          setEditing(false); setForm(null); props.onToast?.(mcText('recordSaved')); props.onSaved?.(json.node)
+        } catch (_) { if (!controller.signal.aborted) props.invalidate('recordSaveUnknown') }
+        finally { if (editRequest.current === controller) { editRequest.current=null; setSaving(false) } }
       }
 
       function addRelation() {
@@ -4308,7 +4629,9 @@ window.__ModuleLoader__.load({
         ),
 
         h('div', { className: 'ms-card-body', 'data-ink': 'body', ref: bodyRef },
-        editing && form ? h('div', { className: 'ms-edit' },
+        editing && form ? h('fieldset', { className: 'ms-edit', disabled:saving, style:{margin:0,padding:0,border:0,minWidth:0} },
+          problem ? h('p',{role:'alert',style:{color:'var(--dsw-alias-state-error-primary)'}},mcText(problem)) : null,
+          original ? h('p',{className:'ms-event-note'},mcText('recordWarning')) : null,
           field('标题', h('input', {
             className: 'ms-input',
             value: form.title,
@@ -4373,7 +4696,10 @@ window.__ModuleLoader__.load({
             })() : null,
             fact('重要度', String(node.importance))
           ),
+          node.level===0 ? h('div',{className:'ms-rel-title'},mcText(node.editedAt?'recordEdited':'recordBody')) : null,
           h('div', { className: 'ms-card-text' }, body || '（这条记忆已经只剩一点影子了）'),
+          original ? h('details',null,h('summary',{style:{cursor:'pointer'}},mcText('recordOriginal')),
+            h('div',{className:'ms-card-text',style:{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}},original)) : null,
 
           (props.sessionPeers && props.sessionPeers.length > 0) ? h('div', { className: 'ms-sess' },
             h('div', { className: 'ms-rel-title' }, '同一场会话', h('em', null, String(props.sessionPeers.length + 1) + ' 轮')),
@@ -4438,7 +4764,7 @@ window.__ModuleLoader__.load({
 
           !props.readOnly ? h('div', { className: 'ms-card-actions', 'data-ink': 'foot' },
             h('button', { type: 'button', className: 'ms-btn ms-btn-primary', onClick: props.onPreview }, '查看百日预演 →'),
-            node.level > 0 ? null : h('button', { type: 'button', className: 'ms-btn', onClick: startEdit }, '编辑'),
+            node.kind==='promise' || node.level!==0 || !validGeneration(node.editRevision) ? null : h('button', { type: 'button', className: 'ms-btn', onClick: startEdit }, '编辑'),
             h('button', { type: 'button', className: 'ms-btn ms-btn-primary', onClick: props.onTouch, title: '普通记忆从今天重新开始计时' }, '手动复习'),
             isPerson ? h('button', {
               type: 'button',
@@ -4514,25 +4840,26 @@ window.__ModuleLoader__.load({
       }, [props.open])
 
       useEffect(function () {
-        if (!recordId) return
+        if (!recordId || !props.scene) return
         var controller = new AbortController()
         var epoch = archiveEpochRef.current
-        setPending(true); setError('')
-        fetch(API + '/node?scope=' + scope + '&id=' + encodeURIComponent(recordId) + (props.readOnly ? '&at=' + (props.at || 0) : ''), { signal: controller.signal })
-          .then(function (response) { return response.json() })
+        setPending(true); setError(''); setRecord(null)
+        timedAtlasRead(controller.signal,async function (signal) {
+            var response=await fetch(API + '/node?scope=' + scope + '&id=' + encodeURIComponent(recordId) + (props.readOnly ? '&at=' + (props.at || 0) : ''), { signal:signal,cache:'no-store' })
+            if (!response.ok) throw Error('record')
+            return response.json()
+          },8000)
           .then(function (json) {
             if (controller.signal.aborted || epoch !== archiveEpochRef.current) return
             var node = json && json.node
-            if (!json || !json.ok || !node || node.scope !== scope || node.id !== recordId) {
-              setError('这条档案当前读不到。'); setPending(false); return
-            }
+            if (!json || !json.ok || !managerAccepts(props.scene,node,recordId)) return props.invalidate()
             setRecord(node); setPending(false)
           })
           .catch(function () {
-            if (!controller.signal.aborted && epoch === archiveEpochRef.current) { setError('档案读取失败。'); setPending(false) }
+            if (!controller.signal.aborted && epoch === archiveEpochRef.current) { setRecord(null); setPending(false); props.invalidate('recordOffline') }
           })
         return function () { controller.abort() }
-      }, [recordId, scope, props.readOnly, props.at, props.version, reread])
+      }, [recordId, scope, props.readOnly, props.at, props.version, reread, props.scene])
 
       // 回到列表时把滚动位置与焦点还给刚才那一条；详情还在读时焦点落在返回键上
       useEffect(function () {
@@ -4595,9 +4922,11 @@ window.__ModuleLoader__.load({
       }
 
       if (!props.open) return null
-      if (recordId && record) {
+      if (managerAccepts(props.scene,record,recordId)) {
         return h(DetailCard, {
           key: 'archive-drawer:' + recordId + ':' + (props.at || 0),
+          invalidate: props.invalidate,
+          onToast: props.onToast,
           node: record,
           readOnly: !!props.readOnly,
           pending: pending,
@@ -4612,10 +4941,14 @@ window.__ModuleLoader__.load({
           },
           canOpenRelation: function (id) { return !!(props.scene && props.scene.atomById.has(id)) },
           onSaved: function (node, again) {
-            if (node) setRecord(node)
+            // Keep only the selected id until the new projection has arrived.
+            if (node && node.id===recordId) {
+              archiveEpochRef.current += 1; setRecord(null); setPending(true)
+              props.onReload?.({before:record.watchTag,after:node.watchTag})
+              return
+            }
+            if (again && !props.readOnly) setReread(function (n) { return n + 1 })
             else back()
-            // 原生语义：保存/加关系后停在当前这条并重读一次，只有约定行走 PromisePanel
-            if (again && !props.readOnly && node) setReread(function (n) { return n + 1 })
             if (props.onReload) props.onReload()
           },
           onClose: back,
@@ -6062,7 +6395,7 @@ window.__ModuleLoader__.load({
                   : !detail.source ? h('span', { className: 'ms-event-note' }, '这条的来源现在读不到了（可能已经遗忘或收回授权）。')
                   : h(React.Fragment, null,
                     h('span', { className: 'ms-event-tag' },
-                      (detail.source.full ? '原话' : '摘要') + ' · ' + (KIND_LABEL[detail.source.kind] || '记忆') + ' · ' + fmtTime(detail.source.when)),
+                      sourceLabel(detail.source) + ' · ' + (KIND_LABEL[detail.source.kind] || '记忆') + ' · ' + fmtTime(detail.source.when)),
                     h('span', null, detail.source.text + (detail.source.truncated ? ' …' : '')))) : null)
           })) : null,
         tab === 'digest' && lines.length ? h('div', { className: 'ms-day-text', 'data-ink': 'body' }, lines.map(function (line, i) {
@@ -9716,7 +10049,7 @@ window.__ModuleLoader__.load({
   --serif:"Noto Serif SC",SimSun,Georgia,serif;
   --s:12px;--m:14px;--l:18px;--xl:56px;
   color:var(--ink);font:var(--m)/1.55 var(--sans);container-type:inline-size;
-  display:grid;grid-template-rows:64px minmax(0,1fr) 58px;
+  display:grid;grid-template-rows:auto minmax(0,1fr) 58px;min-height:0;
   background:var(--paper);
 }
 .ms-atlas *{box-sizing:border-box}
@@ -9725,7 +10058,7 @@ window.__ModuleLoader__.load({
 .ms-atlas button:hover,.ms-atlas button[aria-pressed="true"]{background:var(--blue-deep);color:var(--paper-plate);border-color:var(--blue-deep)}
 .ms-atlas :focus-visible{outline:2px solid var(--blue);outline-offset:3px}
 .ms-atlas .field-head,.ms-atlas .field-foot{display:flex;align-items:center;justify-content:space-between;gap:16px;position:relative;z-index:2;background:var(--paper-plate);min-width:0}
-.ms-atlas .field-head{border-bottom:1px solid var(--rule);padding:0 24px}
+.ms-atlas .field-head{border-bottom:1px solid var(--rule);padding:0 24px;min-height:64px;flex-wrap:wrap;row-gap:4px}
 .ms-atlas .field-foot{border-top:1px solid var(--rule);padding:0 24px}
 .ms-atlas .identity{display:flex;gap:12px;align-items:center;line-height:1.2;flex:none}
 .ms-atlas .identity strong{display:block;letter-spacing:.08em;font-size:var(--l);font-weight:600}
@@ -10035,7 +10368,7 @@ window.__ModuleLoader__.load({
 .ms-atlas .ms-tip-dust{opacity:1}
 .ms-atlas .sr-only{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
 /* 情绪表格 */
-.ms-atlas .m-sheet{position:relative;isolation:isolate;display:grid;grid-template-rows:78px minmax(0,1fr) 104px;gap:12px;min-height:0;padding:18px 40px 20px;overflow:hidden}
+.ms-atlas .m-sheet{position:relative;isolation:isolate;display:grid;grid-template-rows:78px minmax(260px,1fr) 104px;gap:12px;min-height:0;padding:18px 40px 20px;overflow:auto;overscroll-behavior:contain}
 .ms-atlas .m-sheet .grid-paper{z-index:0}
 .ms-atlas .m-heading,.ms-atlas .m-layout,.ms-atlas .m-history{position:relative;z-index:1}
 .ms-atlas .m-heading{display:flex;justify-content:space-between;align-items:center;gap:16px}
@@ -10048,13 +10381,24 @@ window.__ModuleLoader__.load({
 .ms-atlas .m-section-tag{display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:32px;color:var(--muted);font:var(--s)/1.4 var(--mono);letter-spacing:.045em;white-space:nowrap}
 .ms-atlas .m-section-tag b{color:var(--blue-deep);font-weight:600}
 .ms-atlas .m-figure svg{width:100%;height:100%;display:block;overflow:visible;color:var(--blue)}
+.ms-atlas .m-axis-hit{cursor:pointer;outline:none}
+.ms-atlas .m-axis-hit:focus-visible polygon{stroke:var(--blue);stroke-width:1.3;stroke-dasharray:3 3}
+.ms-atlas .m-lead-score{cursor:pointer;outline:none}
+.ms-atlas .m-lead-score:focus-visible{outline:2px solid var(--blue);outline-offset:3px;stroke:var(--blue);stroke-width:5}
+.ms-atlas .m-lead-score:hover{text-decoration:underline}
 .ms-atlas .m-note{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:var(--s);border-top:1px solid var(--rule);background:var(--paper);padding:0 4px}
 .ms-atlas .m-note span{font:600 var(--s)/1.2 var(--mono);color:var(--blue-deep);white-space:nowrap}
 .ms-atlas .m-note p{margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ms-atlas .m-state{display:flex;align-items:baseline;gap:8px;border-bottom:1px solid var(--rule);height:30px;color:var(--muted);font-size:var(--s)}
+.ms-atlas .m-state{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px;border-bottom:1px solid var(--rule);min-height:30px;color:var(--muted);font-size:var(--s)}
 .ms-atlas .m-state strong{color:var(--ink);font-size:var(--l);letter-spacing:.12em;font-weight:600;min-width:0}
 .ms-atlas .m-state .ms-btn{min-height:28px;padding:0 8px;font-size:var(--s);white-space:nowrap}
 .ms-atlas .m-state>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ms-atlas .m-mood-basis{margin:0;padding:6px 0 5px;color:var(--muted);font-size:var(--s);line-height:1.55}
+.ms-atlas .m-mood-basis strong{display:inline;color:var(--blue-deep);font:600 10px/1.5 var(--mono);letter-spacing:.08em;margin-right:6px}
+.ms-atlas .m-mood-basis span{display:inline}
+.ms-atlas .m-mood-fine{margin:0;padding:0 0 6px;border-bottom:1px solid var(--rule);color:var(--muted);font-size:var(--s);line-height:1.55}
+.ms-atlas .m-mood-fine summary{cursor:pointer;color:var(--blue-deep);font:600 10px/1.5 var(--mono);letter-spacing:.08em}
+.ms-atlas .m-mood-fine p{margin:4px 0 0;padding:4px 0 4px 9px;border-left:1px solid var(--rule)}
 .ms-atlas .m-table{width:100%;border-collapse:collapse;table-layout:fixed;text-align:left;font-size:var(--m)}
 .ms-atlas .m-table th{font-size:var(--s);font-weight:500;color:var(--muted);height:23px;border:0;padding:0}
 .ms-atlas .m-table th:first-child{width:92px}
@@ -10074,6 +10418,10 @@ window.__ModuleLoader__.load({
 .ms-atlas .m-table button:hover .m-dim-plus,.ms-atlas .m-table button[aria-pressed="true"] .m-dim-plus{opacity:1;color:var(--blue-deep)}
 .ms-atlas .m-table tr.is-open td{border-top-color:color-mix(in srgb,var(--blue) 30%,transparent)}
 .ms-atlas .m-table tr.is-open button[aria-pressed="true"]{color:var(--blue-deep);font-weight:600}
+.ms-atlas .m-table button.m-score{display:flex;align-items:center;justify-content:flex-end;width:100%;height:32px;min-height:32px;padding:0 6px 0 0;text-align:right;font:600 var(--m)/1 var(--mono);color:var(--blue-deep);background:transparent;border:0;white-space:nowrap}
+.ms-atlas .m-table button.m-score:hover,.ms-atlas .m-table button.m-score[aria-pressed="true"]{color:var(--blue-deep);background:transparent;font-weight:600;border:0}
+.ms-atlas .m-table button.m-score:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.ms-atlas .m-dim-row{scroll-margin-block:12px}
 .ms-atlas .m-dim-row td{border-top:0!important;padding:0 0 7px}
 .ms-atlas .m-dim-note{display:flex;flex-direction:column;gap:3px;margin:0 0 0 6px;padding:6px 8px 6px 10px;border-left:1px solid color-mix(in srgb,var(--blue) 42%,transparent);background:color-mix(in srgb,var(--blue) 5%,transparent)}
 .ms-atlas .m-dim-note p{margin:0;display:flex;align-items:baseline;gap:6px;font-size:11.5px;line-height:1.55;color:color-mix(in srgb,var(--ink) 62%,var(--paper-plate))}
@@ -10095,8 +10443,16 @@ window.__ModuleLoader__.load({
 .ms-atlas .m-days button:hover,.ms-atlas .m-days button[aria-pressed="true"]{color:var(--blue-deep);border:none;background:color-mix(in srgb,var(--blue) 9%,transparent);font-weight:600}
 .ms-atlas .m-days button:disabled{color:color-mix(in srgb,var(--muted) 55%,transparent);cursor:default}
 @container (max-width:760px){
-  .ms-atlas .m-layout{grid-template-columns:1fr}
-  .ms-atlas .m-sheet{padding-inline:20px;grid-template-rows:66px minmax(0,1fr) 96px}
+  .ms-atlas .m-layout{grid-template-columns:minmax(0,1fr);gap:14px;min-height:auto}
+  .ms-atlas .m-sheet{overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;padding:12px 14px 16px;gap:10px;grid-template-rows:auto auto auto;align-content:start}
+  .ms-atlas .m-sheet .m-figure{min-height:300px}
+  .ms-atlas .m-sheet .m-table-wrap{overflow:visible}
+  .ms-atlas .m-sheet .m-history{min-height:96px}
+  .ms-atlas .field-head{flex-wrap:wrap;align-content:center;min-height:64px;padding-block:4px}
+  .ms-atlas .head-tools{flex:1 1 100%;width:100%;flex-wrap:wrap;justify-content:flex-end}
+  .ms-atlas .view-nav{display:flex;order:10;flex:1 0 100%;width:100%;min-width:0;margin-left:0;gap:4px;padding-top:4px;border-top:1px solid var(--rule);overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain}
+  .ms-atlas .view-nav::-webkit-scrollbar{display:none}
+  .ms-atlas .view-nav .m-nav-link{flex:1 1 0;min-width:72px;min-height:34px;padding:0 10px;font-size:11px}
   .ms-atlas .caption h1,.ms-atlas .m-heading h1{font-size:38px}
   .ms-atlas .ms-card,.ms-atlas .record{width:calc(100% - 48px);right:24px}
   .ms-atlas .kind-document,.ms-atlas .m-kind-document{display:none}
@@ -10107,17 +10463,19 @@ window.__ModuleLoader__.load({
   .ms-atlas .scale{right:24px;bottom:24px;display:none}
 }
 @container (max-width:560px){
-  .ms-atlas{grid-template-rows:58px minmax(0,1fr) 54px}
   .ms-atlas .identity small,.ms-atlas .specimen,.ms-atlas .m-tool-btn,.ms-atlas .m-icon-btn:not(.m-full-btn){display:none}
   .ms-atlas .m-nav-link{min-width:0;padding:0 8px;font-size:var(--s)}
   .ms-atlas .kinds,.ms-atlas .m-day-value{display:none}
   .ms-atlas .field-head,.ms-atlas .field-foot{padding:0 10px;gap:6px}
-  .ms-atlas .identity{gap:4px;flex:0 1 auto;min-width:0;overflow:hidden}
+  .ms-atlas .field-head{flex-wrap:wrap;align-content:center;min-height:64px;padding-block:4px}
+  .ms-atlas .identity{gap:4px;flex:0 0 auto;min-width:0;overflow:hidden}
   .ms-atlas .identity strong{font-size:var(--s);letter-spacing:0;white-space:nowrap}
   .ms-atlas .identity svg{width:20px;height:20px;flex:none}
   .ms-atlas .scope-nav{padding-left:4px}
-  .ms-atlas .head-tools{gap:4px}
-  .ms-atlas .view-nav{margin-left:0}
+  .ms-atlas .head-tools{gap:4px;flex:1 1 100%;width:100%;flex-wrap:wrap;justify-content:flex-end}
+  .ms-atlas .view-nav{display:flex;order:10;flex:1 0 100%;width:100%;min-width:0;margin-left:0;gap:4px;padding-top:4px;border-top:1px solid var(--rule);overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain}
+  .ms-atlas .view-nav::-webkit-scrollbar{display:none}
+  .ms-atlas .view-nav .m-nav-link{flex:1 1 0;min-width:72px;min-height:34px;padding:0 10px;font-size:11px}
   .ms-atlas .sheet-id{display:none}
 }
 @media (prefers-reduced-motion:reduce){.ms-atlas *{animation:none!important;transition:none!important}}
@@ -10273,6 +10631,56 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // 0.2.2 轨迹回放失效（纯函数；不依赖 DOM/React，供两端与测试共用）
+    function recallPlaybackIds(value){
+      const raw=Array.isArray(value)?value:null
+      if(!raw)return null
+      const out=[],seen=new Set()
+      for(const item of raw){if(typeof item==='string'&&item&&!seen.has(item)){seen.add(item);out.push(item)}}
+      return out
+    }
+    function recallPlaybackEventMap(events){
+      const map=new Map()
+      if(!Array.isArray(events))return map
+      for(const event of events){
+        if(!event||typeof event!=='object'||typeof event.key!=='string'||!event.key)continue
+        const ids=recallPlaybackIds(event.ids)
+        if(ids===null)continue
+        map.set(event.key,ids)
+      }
+      return map
+    }
+    function recallPlaybackMatches(round){
+      if(!Array.isArray(round?.matches))return null
+      const out=[]
+      for(const match of round.matches){
+        const r=match&&match.r,id=r&&(r.sourceId!==undefined?r.sourceId:r.id)
+        if(typeof id!=='string'||!id)return null
+        out.push(id)
+      }
+      return recallPlaybackIds(out)
+    }
+    function recallPlaybackStatus(round,events){
+      if(!round||round.byId!==true)return {state:'none',valid:true,key:typeof round?.key==='string'?round.key:''}
+      const key=typeof round.key==='string'?round.key:''
+      const current=recallPlaybackEventMap(events).get(key)
+      if(!current)return {state:'missing',valid:false,key}
+      const recorded=recallPlaybackIds(round.ids!==undefined?round.ids:recallPlaybackMatches(round))
+      if(!recorded||recorded.length!==current.length||recorded.some((id,index)=>id!==current[index]))return {state:'changed',valid:false,key}
+      return {state:'valid',valid:true,key}
+    }
+    function recallPlaybackEqual(left,right){
+      if(!left||!right||left.key!==right.key||left.byId!==right.byId)return false
+      const li=recallPlaybackIds(left.ids!==undefined?left.ids:recallPlaybackMatches(left))
+      const ri=recallPlaybackIds(right.ids!==undefined?right.ids:recallPlaybackMatches(right))
+      if((li===null)!==(ri===null))return false
+      if(li&&ri&&(li.length!==ri.length||li.some((id,index)=>id!==ri[index])))return false
+      if((left.keep??0)!==(right.keep??0))return false
+      const lm=Array.isArray(left.matches)?left.matches:[],rm=Array.isArray(right.matches)?right.matches:[]
+      if(lm.length!==rm.length)return false
+      return lm.every((match,index)=>{const a=match?.r,b=rm[index]?.r;return a===b||(!!a&&!!b&&a.sourceId!==undefined&&a.sourceId===b.sourceId)})
+    }
+
     var CLASSIC_CSS = [
       '.ms-atlas.mb-classic{--mb-fallback-paper:#f3f7fd;--mb-fallback-plate:#fff;--mb-fallback-ink:#122d55;--mb-fallback-quiet:#405b80;--mb-fallback-rim:#a9c4e9;--mb-fallback-accent:#245da6;--mb-fallback-danger:#a12828;--mb-paper:var(--dsw-alias-bg-layer-1,var(--mb-fallback-paper));--mb-plate:var(--dsw-alias-bg-layer-2,var(--mb-fallback-plate));--mb-ink:var(--dsw-alias-label-primary,var(--mb-fallback-ink));--mb-quiet:var(--dsw-alias-label-secondary,var(--mb-fallback-quiet));--mb-rim:var(--dsw-alias-border-l1,var(--mb-fallback-rim));--mb-accent:var(--dsw-alias-brand-primary,var(--mb-fallback-accent));--mb-danger:var(--dsw-alias-state-error-primary,var(--mb-fallback-danger));--mb-grid:color-mix(in srgb,var(--mb-accent) 11%,transparent);--mb-wash:color-mix(in srgb,var(--mb-accent) 5%,var(--mb-paper));color-scheme:light;',
       '--paper:var(--mb-paper);--paper-plate:var(--mb-plate);--ink:var(--mb-ink);--muted:var(--mb-quiet);--blue:var(--mb-accent);--blue-deep:var(--mb-accent);--blue-soft:var(--mb-rim);--rule:var(--mb-rim);--mc-accent:var(--mb-accent);color:var(--mb-ink);background:var(--mb-paper);-webkit-font-smoothing:antialiased}',
@@ -10339,7 +10747,7 @@ window.__ModuleLoader__.load({
       '.ms-atlas.mb-classic .mb-trace-note{position:absolute;z-index:8;bottom:84px;right:42px;display:flex;align-items:center;gap:8px;max-width:min(310px,calc(100% - 36px));border:1px solid var(--mb-rim);padding:7px 11px;color:var(--mb-quiet);background:var(--mb-plate);font:11px/1.6 var(--mono);pointer-events:none}',
       '.ms-atlas.mb-classic .mb-trace-note i{display:inline-block;flex:none;width:5px;height:5px;background:var(--mb-accent);transform:rotate(45deg)}',
       '@container (max-width:820px){.ms-atlas.mb-classic .m-tool-btn{padding-inline:9px;font-size:12px}.ms-atlas.mb-classic .m-skin-btn{padding-inline:9px;font-size:12px}.ms-atlas.mb-classic .field-head{gap:8px;padding-inline:14px}.ms-atlas.mb-classic .head-tools{gap:4px}.ms-atlas.mb-classic .identity{gap:7px}.ms-atlas.mb-classic .identity small{display:none}.ms-atlas.mb-classic .scope-nav{padding-left:8px}.ms-atlas.mb-classic .m-nav-link{padding-inline:9px}.ms-atlas.mb-classic .readout,.ms-atlas.mb-classic .mb-trace-note{left:26px}.ms-atlas.mb-classic .mb-trace-note{right:auto;bottom:86px}.ms-atlas.mb-classic .caption{left:26px;top:28px}.ms-atlas.mb-classic .sheet-id{right:26px;top:32px}}',
-      '@container (max-width:560px){.ms-atlas.mb-classic{grid-template-rows:54px minmax(0,1fr) 58px;min-width:0}.ms-atlas.mb-classic .field-head{gap:6px;padding:0 9px;flex-wrap:wrap;align-content:center}.ms-atlas.mb-classic .identity{flex:none}.ms-atlas.mb-classic .identity strong{font-size:12px}.ms-atlas.mb-classic .identity svg{width:21px;height:21px}.ms-atlas.mb-classic .identity small,.ms-atlas.mb-classic .specimen{display:none}.ms-atlas.mb-classic .scope-nav{padding-left:4px;border:0;margin-right:0}.ms-atlas.mb-classic .head-tools{gap:4px;min-width:0;flex:0 1 auto}.ms-atlas.mb-classic .view-nav{display:none}.ms-atlas.mb-classic .m-tool-btn:not(.mb-keep){display:none}.ms-atlas.mb-classic .m-tool-btn.mb-keep{padding-inline:6px;min-height:34px;font-size:11px;display:grid;position:relative;z-index:40}.ms-atlas.mb-classic .m-icon-btn.mb-keep{min-height:34px;display:grid;width:32px;padding:0;position:relative;z-index:41}.ms-atlas.mb-classic .m-skin-btn{display:grid;min-height:34px;padding:0 7px;font-size:11px;flex:0 0 auto}.ms-atlas.mb-classic .m-icon-btn.m-full-btn{display:none}.ms-atlas.mb-classic[data-ms-mode="flow"] .head-tools{flex-basis:100%;justify-content:flex-end}.ms-atlas.mb-classic .caption{top:24px;left:20px;max-width:48%;padding-left:10px;background:none}.ms-atlas.mb-classic .caption h1{font-size:29px;letter-spacing:.025em}.ms-atlas.mb-classic .caption p{font-size:9px;letter-spacing:0}.ms-atlas.mb-classic .tag{font-size:8px;letter-spacing:.04em;gap:5px}.ms-atlas.mb-classic .tag b{width:12px}.ms-atlas.mb-classic .sheet-id{display:none}.ms-atlas.mb-classic .readout{bottom:22px;left:18px;padding:6px 8px;gap:4px;font-size:10px;max-width:calc(100% - 36px)}.ms-atlas.mb-classic .readout strong{font-size:13px}.ms-atlas.mb-classic .scale{right:18px;bottom:22px}.ms-atlas.mb-classic .scale button{min-height:36px;width:32px}.ms-atlas.mb-classic .scale output{min-width:36px;font-size:10px;padding:0 2px}.ms-atlas.mb-classic .mb-trace-note{left:18px;right:18px;bottom:67px;width:max-content;max-width:calc(100% - 36px);font-size:10px;padding:5px 9px}.ms-atlas.mb-classic .field-foot{padding:0 10px;gap:6px;flex-wrap:wrap}.ms-atlas.mb-classic .field-foot>.kinds{display:none}.ms-atlas.mb-classic .field-foot>.hint{display:block;overflow:hidden;min-width:0;white-space:nowrap;text-overflow:ellipsis;flex:1 1 0;font-size:11px}.ms-atlas.mb-classic .foot-tools{margin-left:auto;gap:0;flex:none;flex-wrap:wrap;justify-content:flex-end}.ms-atlas.mb-classic .foot-sheets .m-sheet-btn{display:grid;padding-inline:7px;min-height:40px;font-size:11px}.ms-atlas.mb-classic .m-demo,.ms-atlas.mb-classic .m-more summary{font-size:11px;min-height:40px;padding-inline:7px}.ms-atlas.mb-classic .field-foot:has(.foot-tools){flex-wrap:wrap;align-content:center}.ms-atlas.mb-classic .foot-tools{flex-basis:0;flex-grow:1}.ms-atlas.mb-classic .field-foot:has(.foot-tools)>.hint{display:none}}',
+      '@container (max-width:560px){.ms-atlas.mb-classic .field-head{gap:4px 6px;padding:4px 9px;min-height:64px;flex-wrap:wrap;align-content:center}.ms-atlas.mb-classic .identity{flex:none}.ms-atlas.mb-classic .identity strong{font-size:12px}.ms-atlas.mb-classic .identity svg{width:21px;height:21px}.ms-atlas.mb-classic .identity small,.ms-atlas.mb-classic .specimen{display:none}.ms-atlas.mb-classic .scope-nav{padding-left:4px;border:0;margin-right:0}.ms-atlas.mb-classic .head-tools{gap:4px;min-width:0;flex:1 1 100%;width:100%;flex-wrap:wrap;justify-content:flex-end}.ms-atlas.mb-classic .view-nav{display:flex;order:10;flex:1 0 100%;width:100%;min-width:0;margin-left:0;gap:4px;padding-top:4px;border-top:1px solid var(--mb-rim);overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain}.ms-atlas.mb-classic .view-nav::-webkit-scrollbar{display:none}.ms-atlas.mb-classic .view-nav .m-nav-link{flex:1 1 0;min-width:72px;min-height:34px;padding:0 10px;font-size:11px}.ms-atlas.mb-classic .m-tool-btn:not(.mb-keep){display:none}.ms-atlas.mb-classic .m-tool-btn.mb-keep{padding-inline:6px;min-height:34px;font-size:11px;display:grid;position:relative;z-index:40}.ms-atlas.mb-classic .m-icon-btn.mb-keep{min-height:34px;display:grid;width:32px;padding:0;position:relative;z-index:41}.ms-atlas.mb-classic .m-skin-btn{display:grid;min-height:34px;padding:0 7px;font-size:11px;flex:0 0 auto}.ms-atlas.mb-classic .m-icon-btn.m-full-btn{display:none}.ms-atlas.mb-classic[data-ms-mode="flow"] .head-tools{flex-basis:100%;justify-content:flex-end}.ms-atlas.mb-classic .caption{top:24px;left:20px;max-width:48%;padding-left:10px;background:none}.ms-atlas.mb-classic .caption h1{font-size:29px;letter-spacing:.025em}.ms-atlas.mb-classic .caption p{font-size:9px;letter-spacing:0}.ms-atlas.mb-classic .tag{font-size:8px;letter-spacing:.04em;gap:5px}.ms-atlas.mb-classic .tag b{width:12px}.ms-atlas.mb-classic .sheet-id{display:none}.ms-atlas.mb-classic .readout{bottom:22px;left:18px;padding:6px 8px;gap:4px;font-size:10px;max-width:calc(100% - 36px)}.ms-atlas.mb-classic .readout strong{font-size:13px}.ms-atlas.mb-classic .scale{right:18px;bottom:22px}.ms-atlas.mb-classic .scale button{min-height:36px;width:32px}.ms-atlas.mb-classic .scale output{min-width:36px;font-size:10px;padding:0 2px}.ms-atlas.mb-classic .mb-trace-note{left:18px;right:18px;bottom:67px;width:max-content;max-width:calc(100% - 36px);font-size:10px;padding:5px 9px}.ms-atlas.mb-classic .field-foot{padding:0 10px;gap:6px;flex-wrap:wrap}.ms-atlas.mb-classic .field-foot>.kinds{display:none}.ms-atlas.mb-classic .field-foot>.hint{display:block;overflow:hidden;min-width:0;white-space:nowrap;text-overflow:ellipsis;flex:1 1 0;font-size:11px}.ms-atlas.mb-classic .foot-tools{margin-left:auto;gap:0;flex:none;flex-wrap:wrap;justify-content:flex-end}.ms-atlas.mb-classic .foot-sheets .m-sheet-btn{display:grid;padding-inline:7px;min-height:40px;font-size:11px}.ms-atlas.mb-classic .m-demo,.ms-atlas.mb-classic .m-more summary{font-size:11px;min-height:40px;padding-inline:7px}.ms-atlas.mb-classic .field-foot:has(.foot-tools){flex-wrap:wrap;align-content:center}.ms-atlas.mb-classic .foot-tools{flex-basis:0;flex-grow:1}.ms-atlas.mb-classic .field-foot:has(.foot-tools)>.hint{display:none}}',
     ].join('\n') + '\n';
     var NAV_CSS = '.ms-nav{display:inline-flex;align-items:center;justify-content:center;color:#9fabc9}' +
       '.ms-nav-on{color:#ffd479}'
@@ -10349,6 +10757,55 @@ const SURVEY_MARKUP="<div id=\"app\">\n <header>\n  <button data-a=\"home\" clas
 // One keyed component. A transition destroys the old document, request controller and
 // drawing clock before starting the next fetch. Never reuse two identities' rows.
 const atlasWords = {
+  failTitle:['失败总结','Failure review'],failTotal:['失败与踩坑次数','Incidents'],failUnique:['问题种类','Issues'],
+  failRepeat:['重复踩坑次数','Repeat incidents'],failResolved:['已验证的问题','Verified issues'],failCancel:['主动取消（不计入失败）','Cancelled by user (excluded)'],
+  failTool:['工具','Tool'],failTurn:['回合与模型','Turn / model'],failMemory:['记忆维护','Maintenance'],failPitfall:['手动踩坑','Manual'],
+  failAll:['全部','All'],failOpen:['待复盘','Open'],failAgain:['反复出现','Repeated'],failVerified:['已验证','Verified'],failRecurred:['再次出现，待复核','Recurred · recheck'],
+  failScope:['仅统计当前身份的可见记录，不受图谱筛选影响。同工作区、工具和错误码归为一类，未必同因。','Visible incidents in this identity, independent of map filters. Groups share a workspace, operation and code, not necessarily a cause.'],
+  failNone:['还没有失败记录','No incidents yet'],failEmpty:['工具报错、异常回合和维护失败会在这里汇总。','Tool errors, failed turns and maintenance failures appear here.'],
+  failNotFound:['这个条件下没有记录','No matching incidents'],failFind:['工具名、错误码、复盘内容','Operation, code or review'],failSearch:['查找','Search'],
+  failReset:['清除条件','Reset filters'],failLast:['最近发生','Last seen'],failFirst:['首次发生','First seen'],failCount:['发生次数','Occurrences'],
+  failWhen:['触发条件与现象','Trigger and symptom'],failExclude:['已排除项','Ruled out'],failFix:['修复办法','Fix'],failProof:['验证证据','Verification evidence'],failAvoid:['下次怎么避免','Prevention'],failVersion:['适用版本','Applicable version'],
+  failSuccess:['同轮后续调用成功，不代表这个问题已修复。','A later call succeeded in the same turn. That does not verify this fix.'],
+  failSource:['发生记录（最近 20 次）','Occurrences (latest 20)'],failRound:['轮次','Turn'],failEvent:['事件','Event'],failView:['查看关联记忆','View linked memory'],
+  failReload:['刷新统计','Reload'],failAdd:['补记踩坑','Log a pitfall'],failName:['简短描述一次踩坑','Describe a pitfall'],failSaved:['已保存','Saved'],
+  failSave:['保存复盘草稿','Save draft'],failVerify:['确认已验证','Confirm verified'],failWithdraw:['撤回这一类','Withdraw group'],failConfirm:['确认撤回','Confirm withdrawal'],
+  failDeleteHelp:['从总结中撤回这组可见记录和复盘，保留对话原件。','Remove these visible incidents and the review from this summary. Keep original conversations.'],
+  failReturn:['返回','Back'],failHint:['只记必要信息，别贴原始日志、账号或密钥。确认验证需填写修复办法和证据。','Keep it brief. Omit logs, accounts and secrets. Verification requires a fix and evidence.'],
+  failOldFix:['以下是上次的复盘，请重新验证后再采用。','This is the previous review. Recheck it before use.'],
+  failNewProof:['问题再次出现，请填入这次复测的新证据。','This issue returned. Enter new evidence from the latest retest.'],
+  failSum:['累计','Total'],failAsOf:['读取于','As of'],failRefreshHint:['打开刷新','Open to refresh'],
+  failReenter:['若 QQ 绑定已变更，请关闭面板，重新进入图谱。','If the QQ binding changed, close this sheet and reopen the atlas.'],
+  failRead:['读取失败，统计暂不可用。','Could not load incident counts.'],failWrite:['保存结果未确认，请刷新核对。','Save not confirmed. Reload to check.'],
+  failConflict:['记录已变化，请刷新后再操作。','The record changed. Reload before continuing.'],failInvalid:['检查填写内容和长度。','Check the fields and their lengths.'],
+  failDiscard:['放弃草稿并刷新','Discard draft and reload'],
+  failInvalidated:['当前视图已失效，旧内容已清空。重试只会读取最新列表。','This view expired. Old content was cleared. Retry only reads the latest list.'],
+  failUnconfirmed:['保存结果未确认。重试只读取列表，请先核对记录。','Save not confirmed. Retry only reloads the list. Check the record before saving again.'],
+  failRetry:['重试读取','Retry loading'],failRetryError:['暂时读不到当前视图。可再次重试，或关闭面板重新进入图谱。','This view is unavailable. Retry or close the panel to reopen the atlas.'],
+  failNeed:['请填写修复办法和本次验证证据，复发后需提供新的复测结果。','Enter a fix and current evidence. A recurrence requires fresh results.'],failNew:['保存这次踩坑','Save incident'],
+  failPrev:['上一页','Previous page'],failNext:['下一页','Next page'],failLoad:['正在读取失败记录…','Loading incidents…'],failSaving:['正在保存…','Saving…'],
+  failGroup:['问题编号','Issue ID'],failEdit:['编辑复盘','Edit review'],failDetails:['问题详情','Issue details'],failPending:['暂无验证过的解决办法','No verified fix yet'],
+  failDraft:['待验证草稿','Unverified draft'],failGone:['记录已变化或已撤回，请刷新列表。','Record changed or withdrawn. Reload the list.'],
+  failReopen:['保存为待复核','Reopen as draft'],failRemoved:['已从总结撤回，对话原件保留。','Withdrawn from the review. Conversations retained.'],
+  failHow:['出错时留一条记录，问题解决后补上修复和证据。','Log the issue first, then add the fix and evidence.'],
+  driveIntro:['日均仅供回顾，联动取更新时的即时值。','Daily averages are retrospective; links use live values.'],
+  driveSource:['仅展示桥接端为当前聊天单独记录的样本。','Only samples recorded separately for this chat are shown.'],
+  driveMissing:['当前聊天没有可核验的独立九维样本。','No verified, chat-specific readings are available.'],
+  driveMean:['人格日均','Daily average'],driveChatMean:['本聊天日均','Chat average'],
+  drive0:['依恋表示对持续互动的牵挂。更新时超过 70 且高于亲密，会带动亲密上升。','Attachment reflects ongoing connection. Above 70 it nudges lower intimacy upward.'],
+  drive1:['亲密表示互动中的亲近感。更新时超过 75 且高于依恋，会带动依恋上升。','Intimacy reflects closeness. Above 75 it nudges lower attachment upward.'],
+  drive2:['喜悦记录愉快程度。更新时超过 75，有助于缓解压力。','Joy tracks positive feelings. Above 75 it helps ease stress.'],
+  drive3:['好奇表示探索兴趣。更新时超过 75，会让喜悦略有上升。','Curiosity reflects interest in exploring. Above 75 it slightly lifts joy.'],
+  drive4:['社交记录互动活跃度。更新时低于 30，依恋会略有下降。','Social energy reflects activity. Below 30 it slightly lowers attachment.'],
+  drive5:['责任用来回顾任务牵挂。它不是完成度，也不会自动安排任务。','Duty tracks attention to tasks. It is not progress and does not schedule work.'],
+  drive6:['思考用来回顾反思倾向，不代表推理能力，也不直接改变其他分数。','Reflection is a trend, not reasoning ability. It does not directly alter other scores.'],
+  drive7:['压力记录紧张程度。更新时超过 60，会压低喜悦。','Stress tracks tension. Above 60 it reduces joy.'],
+  drive8:['疲惫记录累积负担。更新时超过 60，会压低好奇。','Fatigue tracks accumulated strain. Above 60 it dampens curiosity.'],
+  driver0:['桌面收到夸奖时可能上升。','Praise can raise this on desktop.'],driver1:['桌面收到夸奖时可能上升。','Praise can raise this on desktop.'],
+  driver2:['桌面收到夸奖时会升高，受到责怪时会回落。','Desktop praise raises it, criticism lowers it.'],driver3:['桌面普通对话可能让它上升。','Ordinary desktop messages can increase it.'],
+  driver4:['桌面普通对话可能让它上升，休息时回落。','Desktop messages can increase it; rest lowers it.'],driver5:['桌面端更新时会向基准值靠近。','Desktop updates pull this toward its baseline.'],
+  driver6:['桌面受到责怪时可能上升。','Criticism can raise this on desktop.'],driver7:['桌面受到责怪时上升，听到道歉时回落。','Criticism raises this on desktop; apologies ease it.'],
+  driver8:['桌面连续对话可能让它上升，休息时回落。','Desktop conversation can increase this; rest lowers it.'],
   atlasTitle:['记忆测绘','Memory atlas'],atlasDesktop:['桌面','Desktop'],atlasQQ:['QQ','QQ'],
   atlasToQQ:['点击切换到 QQ','Switch to QQ'],atlasToDesktop:['点击切换到桌面','Switch to desktop'],
   atlasRetry:['重试','Retry'],atlasReturn:['返回桌面','Back to desktop'],atlasBack:['返回记忆测绘','Back to the atlas'],
@@ -10361,14 +10818,39 @@ const atlasWords = {
   atlasEmpty:['这个视图还没有可显示的记忆。','No visible memories yet.'],
   atlasNoHits:['本轮没有可见命中，可按 / 搜索。','No visible hits in this turn. Press / to search.'],
   atlasHistory:['检索记录','Recall history'],atlasBudget:['预算与调度','Memory budget'],atlasArchive:['旧日档案','Archived memories'],
-  atlasNoSignal:['暂未取得最新检索轨迹','Latest recall unavailable'],atlasMore:['有新记录，点控制台刷新','New records available. Reload from the console.']
+  atlasNoSignal:['暂未取得最新检索轨迹','Latest recall unavailable'],atlasMore:['有新记录，点控制台刷新','New records available. Reload from the console.'],
+  atlasVerifying:['正在核对最新内容…','Checking the latest content…'],atlasNewKept:['发现新内容，已保留当前页面与草稿。','New content found. The current page and drafts were kept.']
 }
 Object.assign(MC_WORDS,atlasWords)
+const REVIEW_CSS=`
+  .mb-paper-root #sheet:has(.mb-review){--paper:var(--dsw-alias-bg-layer-1);--ink:var(--dsw-alias-label-primary);--text:var(--ink);--mute:var(--dsw-alias-label-secondary);--rule:var(--dsw-alias-border-l2);--fine:var(--dsw-alias-border-l1);--accent:var(--dsw-alias-brand-primary);--pale:var(--dsw-alias-bg-layer-2);color:var(--ink);background:var(--paper)}
+  .mb-paper-root .cap[hidden],.mb-paper-root .hub[hidden]{display:none!important}
+  .mb-paper-root .moodSide .mb-explain{font-size:clamp(12px,.88cqw,17px);line-height:1.55;color:var(--text);margin:.4em 0}
+  .mb-paper-root .moodSide .mb-explain small{display:block;margin-top:.25em}
+  .mb-paper-root .axis:focus-visible text{fill:var(--accent);text-decoration:underline}
+  @container (max-height:740px){.mb-paper-root .moodSide{overflow-y:auto}.mb-paper-root .moodSide>*{flex-shrink:0}.mb-paper-root .moodSide>.scroll{min-height:6em}}
+  .mb-review-node{position:absolute;z-index:2;right:var(--pad);bottom:3.8%;display:flex;align-items:center;gap:.65em;pointer-events:auto;background:var(--paper);padding:4px 0 4px 6px;font-size:clamp(12px,1cqw,19px)}
+  .mb-review-node .i{width:2.15em;height:2.15em;border:1px solid currentColor;border-radius:50%;padding:.4em}
+  .mb-review-node .mb-stem{height:1px;background:currentColor;width:clamp(12px,2cqw,48px);margin:0 -.65em}
+  .mb-review-node .n{font-size:1.12em;font-weight:600}.mb-review-node .mb-date{color:var(--mute);font-size:.9em;letter-spacing:.07em;margin-left:1em}
+  .mb-review .dataNums{gap:.65em;margin:.7em 0}.mb-review .dataNums .n{font-size:1.75em}
+  .mb-review .entry,.mb-review .mb-line{overflow-wrap:anywhere;white-space:normal;text-align:left}
+  .mb-review small{line-height:1.65}.mb-review .entry small{display:block}
+  .mb-review .mb-line{line-height:1.6;margin:.6em 0}.mb-review .mb-line b{display:block}
+  .mb-review .mb-value{display:block;min-width:0;overflow-wrap:anywhere}
+  .mb-review label{display:block;margin:.65em 0;color:var(--text);font-size:.91em}
+  .mb-review textarea{box-sizing:border-box;resize:vertical;background:var(--paper);color:var(--ink);border:1px solid var(--rule);font:inherit;padding:.55em;width:100%;margin-top:.24em;display:block}
+  .mb-review textarea:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+  .mb-review .mb-error{color:var(--dsw-alias-state-error-primary);font-weight:bold;padding:.5em 0}.mb-review .cluster{flex-wrap:wrap}.mb-review .field{margin:.85em 0}
+  @container (max-width:1050px){.mb-review-node .mb-date{display:none}.mb-review-node{bottom:1.1%;min-height:36px}}
+  @container (max-width:520px){.mb-review-node .mb-stem,.mb-review-node .bar{display:none}.mb-review-node{gap:.4em}.legend{max-width:calc(100% - 175px);flex-wrap:wrap;row-gap:4px}main:has(.mb-review-node) #floatLabel{left:var(--pad);max-width:calc(100% - 175px);transform:none}}
+  @container (max-width:380px){.legend span:last-child{display:none}}
+`
 function SurveyPanel(props){
   const [route,navigate]=useState({view:'desktop',serial:0})
   const memo=useRef({desktop:{},qq:{}})
-  const change=(view,manager='',refresh=false)=>navigate(previous=>({view,manager,refresh,serial:previous.serial+1}))
-  if(route.view==='desktop'&&route.manager)return h(MemoryStar,{...props,atlasTool:route.manager,backToAtlas:()=>change('desktop')})
+  const change=(view,manager='',refresh=false,locator=null)=>navigate(previous=>({view,manager,refresh,locator,serial:previous.serial+1}))
+  if(route.view==='desktop'&&route.manager)return h(ManagerGate,{...props,key:route.serial,atlasTool:route.manager,locator:route.locator,reread:()=>change('desktop','manage'),backToAtlas:()=>change('desktop')})
   return h(SurveySurface,{key:route.serial,route,change,memo:memo.current[route.view]})
 }
 function SurveySurface({route,change,memo}){
@@ -10376,47 +10858,280 @@ function SurveySurface({route,change,memo}){
   const who=route.view, desk=who==='desktop'
   useLayoutEffect(()=>{
     const node=mount.current, controller=new AbortController(), signal=controller.signal
-    let disposed=false, drawing, timeout, next, expired=false
-    const forget=()=>{drawing?.stop();drawing=null;node.shadowRoot?.replaceChildren()}
-    const fail=key=>{if(!disposed){clearTimeout(next);forget();setStatus(key)}}
-    const go=(target,manager,refresh)=>{
-      if(disposed||(!desk&&manager))return
-      drawing?.save()
-      change(target,manager,refresh)
+    let disposed=false, drawing, lifetime, next, suspended=false, holding=false, initial, staleMask=null, deskStale=false, maskedNodes=[], maskedFocus=null
+    const reads=createAtlasReadState()
+    const release=()=>{
+      clearTimeout(next);lifetime?.abort();drawing?.stop();drawing=null
     }
-    async function request(trace){
-      const res=await fetch(API+'/atlas?view='+who+(trace?'&trace=1':''),{signal,cache:'no-store',credentials:'same-origin'})
-      if(res.status===409&&who==='qq')throw Error('atlasBinding')
-      if(res.status===403)throw Error('atlasDenied')
-      if(!res.ok)throw Error('atlasError')
-      const data=await res.json()
-      if(data?.ok!==true||data.version!=='0.1.7'||data.view!==who||!['desktop','dual'].includes(data.mode)||
-         (!desk&&data.mode!=='dual')||!Array.isArray(data.events)||!Number.isFinite(data.now)||
-         (!trace&&(!Array.isArray(data.rows)||!Array.isArray(data.samples))))throw Error('atlasError')
-      return data
-    }
-    async function poll(){
-      if(disposed||!drawing)return
-      if(!document.hidden&&node.getClientRects().length){
-        try{const response=await request(true);if(!disposed)drawing.update(response)}
-        catch(e){if(!disposed){if(!desk||['atlasDenied','atlasBinding'].includes(e.message))return fail(e.message==='atlasBinding'?'atlasBinding':'atlasError');drawing?.offline()}}
+    const clearStaleMask=(restoreFocus=true)=>{
+      if(staleMask){staleMask.remove();staleMask=null}
+      for(const item of maskedNodes){
+        if(item.inert)item.el.setAttribute('inert','');else item.el.removeAttribute('inert')
+        item.el.style.visibility=item.visibility
+        if(item.ariaHidden===null)item.el.removeAttribute('aria-hidden');else item.el.setAttribute('aria-hidden',item.ariaHidden)
       }
-      if(!disposed&&drawing)next=setTimeout(poll,5500)
+      maskedNodes=[]
+      const focus=maskedFocus;maskedFocus=null
+      if(restoreFocus&&focus&&focus.el&&focus.el.isConnected&&!focus.el.disabled&&focus.el.getClientRects().length){
+        try{
+          focus.el.focus({preventScroll:true})
+          if(focus.selectionStart!=null&&'selectionStart' in focus.el){focus.el.selectionStart=focus.selectionStart;focus.el.selectionEnd=focus.selectionEnd}
+        }catch{}
+      }
     }
-    timeout=setTimeout(()=>{expired=true;controller.abort();fail('atlasError')},20000)
-    request(false).then(snapshot=>{
-      clearTimeout(timeout);if(disposed||expired)return
+    const forget=()=>{holding=false;clearStaleMask(false);release();node.shadowRoot?.replaceChildren();if(disposed)reads.dispose()}
+    const fail=key=>{if(!disposed){clearTimeout(next);controller.abort();forget();setStatus(key)}}
+    const go=(target,manager,refresh,locator)=>{
+      if(disposed||(!desk&&manager))return
+      if(target==='invalidated'){
+        clearTimeout(next);controller.abort();forget()
+        for(const key of Object.keys(memo))delete memo[key]
+        change('desktop');return
+      }
+      drawing?.save()
+      change(target,manager,refresh,locator)
+    }
+    // Keep the old document and its focus/draft intact, but never show it as
+    // current while a newer content stamp is being checked against a full read.
+    function showStaleMask(){
+      if(staleMask||disposed)return
+      const frame=node.shadowRoot?.querySelector('.mb-paper-root')
+      if(!frame)return
+      const mask=document.createElement('div')
+      mask.tabIndex=-1
+      mask.setAttribute('role','status');mask.setAttribute('aria-live','polite')
+      mask.style.cssText='position:absolute;inset:0;z-index:9999;display:grid;align-content:center;justify-items:center;padding:24px;background:var(--paper,#f5f4f0);color:var(--ink,#171816);font:inherit;text-align:center'
+      mask.textContent=mcText('atlasVerifying')
+      const root=node.shadowRoot,active=(root&&root.activeElement)||document.activeElement
+      if(active&&active!==document.body&&frame.contains(active))maskedFocus={el:active,selectionStart:typeof active.selectionStart==='number'?active.selectionStart:null,selectionEnd:typeof active.selectionEnd==='number'?active.selectionEnd:null}
+      // Cover the old tree and make it inert/hidden for keyboard, focus and
+      // assistive technology. Previous inert/visibility states are restored.
+      for(const selector of ['#app','#layer']){
+        const el=frame.querySelector(selector)
+        if(!el)continue
+        maskedNodes.push({el,inert:el.hasAttribute('inert'),visibility:el.style.visibility,ariaHidden:el.getAttribute('aria-hidden')})
+        el.setAttribute('inert','');el.style.visibility='hidden';el.setAttribute('aria-hidden','true')
+      }
+      frame.appendChild(mask);staleMask=mask
+      try{mask.focus({preventScroll:true})}catch{}
+    }
+    const fullscreenFrame=()=>{const frame=node.shadowRoot?.querySelector('.mb-paper-root');return !!frame&&(document.fullscreenElement===frame||node.shadowRoot?.fullscreenElement===frame)}
+    const applyTrace=(owner,response,ticket)=>{if(!disposed&&!signal.aborted&&drawing===owner&&reads.current(ticket))owner.update(response)}
+    async function request(trace,gate){
+      const useTrace=trace&&!(drawing&&drawing.legacyNoStamp)
+      const res=await fetch(API+'/atlas?view='+who+(useTrace?'&trace=1':''),{signal:gate,cache:'no-store',credentials:'same-origin'})
+      if(res.status===409)throw Error(desk?'atlasChanged':'atlasBinding')
+      if(res.status===401||res.status===403)throw Error('atlasDenied')
+      if(!res.ok)throw Error('atlasError')
+      const data=await res.json().catch(()=>null)
+      if(data?.ok!==true||data.version!=='0.1.9'||data.view!==who||!['desktop','dual'].includes(data.mode)||!validGeneration(data.generation)||
+         (!desk&&data.mode!=='dual')||!Array.isArray(data.events)||!Number.isFinite(data.now)||
+         (!useTrace&&(!Array.isArray(data.rows)||!Array.isArray(data.samples))))throw Error('atlasError')
+      const stamp=atlasStampState(data)
+      if(stamp==='invalid'||(useTrace&&stamp!=='valid'))throw Error('atlasError')
+      trace=useTrace
+      return trace?data:scopedAtlasSamples(data)
+    }
+    function invalidateOwner(owner){
+      clearStaleMask(false)
+      if(disposed||signal.aborted)return true
+      if(owner&&drawing!==owner)return true
+      if(owner&&owner.expireReview())return true
+      go('invalidated');return true
+    }
+    // Called for a changed stamp or for a desktop surface returning from
+    // invisibility. The mask is synchronous; the full read is bounded.
+    async function refreshFull(owner,expectedStamp){
+      if(reads.busy||disposed||signal.aborted||drawing!==owner)return
+      const ticket=reads.beginFull();if(!ticket)return
+      let applied=false
+      showStaleMask()
+      try{
+        const fresh=await timedAtlasRead(lifetime.signal,gate=>request(false,gate),20000)
+        if(disposed||signal.aborted||drawing!==owner||!reads.current(ticket))return
+        if(validContentStamp(expectedStamp)&&fresh.contentStamp!==expectedStamp){invalidateOwner(owner);return}
+        const verdict=atlasFullVerdict(owner.snapshot,fresh)
+        if(verdict==='invalid'){invalidateOwner(owner);return}
+        if(atlasStampState(fresh)==='valid'&&owner.snapshot.contentStamp!==fresh.contentStamp)owner.snapshot.contentStamp=fresh.contentStamp
+        owner.update(fresh)
+        applied=true
+        if(drawing===owner)clearStaleMask()
+      }catch(e){
+        if(disposed||signal.aborted||drawing!==owner||!reads.current(ticket))return
+        invalidateOwner(owner)
+      }finally{
+        reads.finishFull(ticket,applied)
+        resumeAfterRead()
+      }
+    }
+    const schedulePoll=owner=>{if(!disposed&&!signal.aborted&&drawing===owner)next=setTimeout(poll,5500)}
+    async function poll(){
+      const owner=drawing
+      if(disposed||!owner)return
+      if(reads.busy){schedulePoll(owner);return}
+      if(!document.hidden&&!deskStale&&(node.getClientRects().length||fullscreenFrame())){
+        const ticket=reads.beginTrace()
+        if(!ticket){schedulePoll(owner);return}
+        try{
+          const legacy=owner.legacyNoStamp
+          const response=await timedAtlasRead(lifetime.signal,gate=>request(true,gate),8000)
+          if(!disposed&&!signal.aborted&&drawing===owner&&reads.current(ticket)){
+            if(legacy){
+              const verdict=atlasFullVerdict(owner.snapshot,response)
+              if(verdict==='invalid')invalidateOwner(owner)
+              else{
+                if(atlasStampState(response)==='valid'&&owner.snapshot.contentStamp!==response.contentStamp)owner.snapshot.contentStamp=response.contentStamp
+                applyTrace(owner,response,ticket)
+              }
+            }else{
+              const verdict=atlasTraceVerdict(owner.snapshot,response)
+              if(verdict==='ok')applyTrace(owner,response,ticket)
+              else if(verdict==='changed')await refreshFull(owner,response.contentStamp)
+              else invalidateOwner(owner)
+            }
+          }
+        }catch(e){
+          if(!disposed&&!signal.aborted&&drawing===owner&&reads.current(ticket)){
+            if(!desk){
+              if(owner.expireReview())return
+              return fail(e.message==='atlasBinding'?'atlasBinding':'atlasError')
+            }
+            invalidateOwner(owner);return
+          }
+        }
+      }
+      schedulePoll(owner)
+    }
+    // The notice stays in the open sheet. Discard the entire old atlas, not
+    // just its generation: records, bySource and event handlers belong together.
+    function holdReview(identity,fromConsole){
+      if(disposed||signal.aborted)return
+      holding=true
+      const requireStamp=validContentStamp(drawing?.snapshot?.contentStamp)
+      clearStaleMask(false)
+      release()
+      for(const key of Object.keys(memo))delete memo[key]
+      const root=node.shadowRoot,frame=root.querySelector('.mb-paper-root')
+      const layer=root.querySelector('#layer'),sheet=root.querySelector('#sheet')
+      const close=sheet.querySelector('[data-a="close"]'),retry=sheet.querySelector('[data-a="failure:retry"]')
+      const warning=sheet.querySelector('[role="alert"]')
+      frame.replaceChildren(layer);layer.replaceChildren(sheet)
+      if(requireStamp)identity.requireStamp=true
+      lifetime=new AbortController()
+      const gate=lifetime.signal, opts={signal:gate}, d={type:'failures',invalidated:true,busy:false}
+      const exit=()=>{if(!gate.aborted){lifetime.abort();change(who)}}
+      close.addEventListener('click',exit,opts)
+      sheet.addEventListener('keydown',event=>{
+        if(event.key==='Escape'){event.preventDefault();exit()}
+        if(event.key==='Tab'){
+          event.preventDefault();(retry.disabled||root.activeElement===retry?close:retry).focus()
+        }
+      },opts)
+      retry.addEventListener('click',async()=>{
+        if(d.busy||gate.aborted||!holding||suspended||deskStale)return
+        const ticket=reads.beginFull();if(!ticket)return
+        let applied=false
+        retry.disabled=true;close.focus({preventScroll:true});warning.textContent=mcText('failLoad')
+        try{
+          const {fresh,result}=await failureRetry(d,identity,gate)
+          if(!gate.aborted&&holding&&reads.current(ticket)){install(fresh,{result,fromConsole});applied=true}
+        }catch{
+          // Both network failures and a hidden stale retry leave a read-only notice.
+        }finally{
+          reads.finishFull(ticket,applied)
+          if(!gate.aborted&&holding){
+            warning.textContent=mcText(desk?'failRetryError':'failReenter');retry.disabled=false
+            if(!suspended&&!deskStale&&!document.hidden)retry.focus({preventScroll:true})
+          }
+          resumeAfterRead()
+        }
+      },opts)
+      retry.focus({preventScroll:true})
+    }
+    function install(snapshot,review){
+      if(disposed||signal.aborted)return
+      holding=false;clearStaleMask(false);release();lifetime=new AbortController()
       const shadow=node.shadowRoot||node.attachShadow({mode:'open'})
       const frame=document.createElement('div'),style=document.createElement('style')
       frame.className='mb-paper-root';frame.tabIndex=-1;frame.setAttribute('lang','zh-CN')
-      style.textContent=SURVEY_CSS;frame.innerHTML=SURVEY_MARKUP
+      style.textContent=SURVEY_CSS+REVIEW_CSS;frame.innerHTML=SURVEY_MARKUP
       shadow.replaceChildren(style,frame)
-      try{drawing=mountSurvey(frame,snapshot,go,memo,signal,route);setStatus('');next=setTimeout(poll,5500)}
+      try{
+        drawing=mountSurvey(frame,snapshot,go,memo,lifetime.signal,route,holdReview,review);setStatus('');next=setTimeout(poll,5500)
+        if(desk&&(document.hidden||(!fullscreenFrame()&&(!node.getClientRects().length||!node.clientWidth||!node.clientHeight)))){deskStale=true;reads.hide();showStaleMask()}
+      }
       catch{controller.abort();fail('atlasRender')}
-    }).catch(error=>{
-      clearTimeout(timeout);if(!expired)fail(['atlasDenied','atlasBinding'].includes(error.message)?error.message:'atlasError')
-    })
-    return ()=>{disposed=true;clearTimeout(timeout);clearTimeout(next);controller.abort();forget()}
+    }
+    async function loadAtlas(){
+      if(reads.busy||disposed||signal.aborted||holding||suspended||deskStale)return
+      const ticket=reads.beginFull();if(!ticket)return
+      const load=initial=new AbortController()
+      let applied=false
+      try{
+        const snapshot=await timedAtlasRead(load.signal,gate=>request(false,gate),20000)
+        if(initial===load&&!suspended&&!signal.aborted&&reads.current(ticket)){install(snapshot);applied=true}
+      }catch(error){
+        if(initial===load&&!suspended&&!signal.aborted&&reads.current(ticket))fail(['atlasDenied','atlasBinding'].includes(error.message)?error.message:'atlasError')
+      }finally{
+        if(initial===load)initial=null
+        reads.finishFull(ticket,applied)
+        resumeAfterRead()
+      }
+    }
+    // A QQ refresh may still own the busy slot when the tab reappears.
+    // Its own finally must restart a missed load. A review notice, in
+    // contrast, stays open until the reader explicitly retries or closes it.
+    function resumeAfterRead(){
+      if(disposed||signal.aborted)return
+      if(desk){syncDeskVisibility();return}
+      if(reads.resume(suspended,holding,initial,drawing,false)==='load')void loadAtlas()
+    }
+    // A read-only QQ surface may be rebound while a tab or sidebar is hidden.
+    // Discard the old tree immediately. A full fresh projection, not a stale
+    // trace or display name, is required before showing it again.
+    function syncVisibility(){
+      if(desk||disposed||signal.aborted)return
+      const hidden=document.hidden||(!fullscreenFrame()&&(!node.getClientRects().length||!node.clientWidth||!node.clientHeight))
+      if(hidden===suspended)return
+      suspended=hidden
+      if(hidden){
+        reads.hide()
+        initial?.abort();initial=null;forget()
+        for(const key of Object.keys(memo))delete memo[key]
+        setStatus('atlasLoad')
+      }else void loadAtlas()
+    }
+    // Desktop keeps its old page while away, so cover it before it can be
+    // painted again. A full read decides whether the old rows/samples survive.
+    function syncDeskVisibility(){
+      if(!desk||disposed||signal.aborted)return
+      const hidden=document.hidden||(!fullscreenFrame()&&(!node.getClientRects().length||!node.clientWidth||!node.clientHeight))
+      if(hidden){
+        deskStale=true
+        reads.hide()
+        if(drawing)showStaleMask()
+        return
+      }
+      if(!deskStale||reads.busy)return
+      const action=reads.resume(false,holding,initial,drawing,true)
+      deskStale=false
+      if(action==='refresh')void refreshFull(drawing,null)
+      else if(action==='load')void loadAtlas()
+    }
+    let visibility
+    if(!desk){
+      document.addEventListener('visibilitychange',syncVisibility,{signal})
+      document.addEventListener('fullscreenchange',syncVisibility,{signal})
+      visibility=new ResizeObserver(syncVisibility);visibility.observe(node)
+      syncVisibility()
+    }else{
+      document.addEventListener('visibilitychange',syncDeskVisibility,{signal})
+      document.addEventListener('fullscreenchange',syncDeskVisibility,{signal})
+      visibility=new ResizeObserver(syncDeskVisibility);visibility.observe(node)
+      syncDeskVisibility()
+    }
+    if(!suspended&&!deskStale)void loadAtlas()
+    return ()=>{disposed=true;document.removeEventListener('fullscreenchange',desk?syncDeskVisibility:syncVisibility);visibility?.disconnect();initial?.abort();controller.abort();forget()}
   },[])
   const button=(label,act)=>h('button',{type:'button',onClick:act,style:{padding:'7px 12px',background:'var(--dsw-alias-bg-layer-1)',border:'1px solid var(--dsw-alias-border-l2)',borderRadius:'7px',color:'var(--dsw-alias-label-primary)',cursor:'pointer'}},mcText(label))
   return h('section',{'aria-label':mcText('atlasTitle'),'data-ms-build':BUILD,'data-atlas-view':who,style:{position:'relative',isolation:'isolate',display:'flex',flex:'1 1 auto',width:'100%',height:'100%',minWidth:0,minHeight:'min(360px, 80dvh)',overflow:'hidden',background:'var(--dsw-alias-bg-base)',color:'var(--dsw-alias-label-primary)'}},
@@ -10426,7 +11141,191 @@ function SurveySurface({route,change,memo}){
     status==='atlasLoad'?h('progress',{'aria-label':mcText('atlasLoad')}):h('div',{style:{display:'flex',gap:10}},button('atlasRetry',()=>change(who)),desk?button('atlasTools',()=>change('desktop','manage')):button('atlasReturn',()=>change('desktop')))):null)
 }
 
-function mountSurvey(surface,snapshot,go,memo,signal,route){
+function validGeneration(value){return typeof value==='string'&&/^[a-f0-9]{32}$/.test(value)}
+function validContentStamp(value){return typeof value==='string'&&/^[a-f0-9]{32}$/.test(value)}
+function atlasStampState(data){
+  if(!data||typeof data!=='object'||!Object.prototype.hasOwnProperty.call(data,'contentStamp'))return 'legacy'
+  return validContentStamp(data.contentStamp)?'valid':'invalid'
+}
+function atlasCanonical(value){
+  if(Array.isArray(value))return '['+value.map(atlasCanonical).join(',')+']'
+  if(value&&typeof value==='object')return '{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+atlasCanonical(value[key])).join(',')+'}'
+  return JSON.stringify(value)??'undefined'
+}
+// Old rows must survive in order with their complete raw shape. New rows may
+// be inserted around them; an edited, removed or reordered old row is unsafe.
+function atlasRowsRetained(oldRows,newRows){
+  if(!Array.isArray(oldRows)||!Array.isArray(newRows))return false
+  let at=0
+  for(const oldRow of oldRows){
+    const needle=atlasCanonical(oldRow)
+    let matched=false
+    while(at<newRows.length){
+      if(atlasCanonical(newRows[at])===needle){at++;matched=true;break}
+      at++
+    }
+    if(!matched)return false
+  }
+  return true
+}
+function atlasSamplesRetained(oldSamples,newSamples){
+  if(!Array.isArray(oldSamples)||!Array.isArray(newSamples))return false
+  const left=new Map()
+  for(const sample of newSamples){const key=atlasCanonical(sample);left.set(key,(left.get(key)||0)+1)}
+  for(const sample of oldSamples){const key=atlasCanonical(sample),count=left.get(key)||0;if(!count)return false;left.set(key,count-1)}
+  return true
+}
+function atlasAppendSafe(oldData,newData){
+  if(!oldData||!newData)return false
+  if((oldData.sampleScope??null)!==(newData.sampleScope??null))return false
+  return atlasRowsRetained(oldData.rows,newData.rows)&&atlasSamplesRetained(oldData.samples,newData.samples)
+}
+function matchesAtlasSnapshot(snapshot,next){
+  if(!snapshot||!next||!matchesView(snapshot,next)||next.mode!==snapshot.mode||next.name!==snapshot.name)return false
+  const a=atlasStampState(snapshot),b=atlasStampState(next)
+  if(a==='valid')return b==='valid'&&next.contentStamp===snapshot.contentStamp
+  return a==='legacy'&&b==='legacy'
+}
+function atlasTraceVerdict(snapshot,next){
+  if(!snapshot||!next||!matchesView(snapshot,next)||next.mode!==snapshot.mode||next.name!==snapshot.name)return 'invalid'
+  const a=atlasStampState(snapshot),b=atlasStampState(next)
+  if(a==='invalid'||b==='invalid')return 'invalid'
+  if(a==='legacy')return b==='legacy'?'legacy':'invalid'
+  if(b==='legacy')return 'invalid'
+  return next.contentStamp===snapshot.contentStamp?'ok':'changed'
+}
+function atlasFullVerdict(snapshot,next){
+  if(!snapshot||!next||!matchesView(snapshot,next)||next.mode!==snapshot.mode||next.name!==snapshot.name)return 'invalid'
+  const a=atlasStampState(snapshot),b=atlasStampState(next)
+  if(a==='invalid'||b==='invalid')return 'invalid'
+  if(a==='valid'&&b==='legacy')return 'invalid'
+  if(!atlasAppendSafe(snapshot,next))return 'invalid'
+  if(a==='valid')return next.contentStamp===snapshot.contentStamp?'same':'append'
+  return b==='valid'?'append':'legacy'
+}
+// Older hosts also identify as 0.1.9. Their unscoped personality data is
+// unsuitable for a chat view, including on a fresh read after a failed edit.
+function scopedAtlasSamples(data){
+  return data.view==='qq'&&data.sampleScope!=='chat-session-v1'?{...data,samples:[]}:data
+}
+// atlas-read-state:start
+function createAtlasReadState(){
+  let epoch=0,active=null,full=null,disposed=false,baselinePending=false
+  return {
+    get epoch(){return epoch},
+    get busy(){return !!full},
+    get disposed(){return disposed},
+    get baselinePending(){return baselinePending},
+    hide(){
+      if(disposed)return false
+      active=null;epoch++;baselinePending=true;return true
+    },
+    beginTrace(){
+      if(disposed||full)return null
+      return active=Object.freeze({kind:'trace',epoch})
+    },
+    beginFull(){
+      if(disposed||full)return null
+      return active=full=Object.freeze({kind:'full',epoch:++epoch,baseline:baselinePending})
+    },
+    current(ticket){return !disposed&&!!ticket&&active===ticket},
+    finishFull(ticket,applied=false){
+      if(!full||ticket!==full)return false
+      if(applied&&ticket===active&&ticket.baseline)baselinePending=false
+      active=full=null;return true
+    },
+    resume(hidden,holding,initial,drawing,recheck){
+      if(disposed||full||hidden||holding||initial)return 'wait'
+      return !drawing?'load':recheck?'refresh':'wait'
+    },
+    dispose(){if(disposed)return;disposed=true;epoch++;active=full=null;baselinePending=false},
+  }
+}
+// atlas-read-state:end
+async function timedAtlasRead(parent,read,ms){
+  if(parent.aborted)throw Error('inactive')
+  const pending=new AbortController(),stop=()=>pending.abort()
+  parent.addEventListener('abort',stop,{once:true})
+  const timer=setTimeout(stop,ms)
+  try{
+    const expired=new Promise((_,reject)=>pending.signal.addEventListener('abort',()=>reject(Error('timeout')),{once:true}))
+    return await Promise.race([read(pending.signal),expired])
+  }finally{clearTimeout(timer);parent.removeEventListener('abort',stop)}
+}
+function reviewDraft(group){
+  const draft={...group.review}
+  if(group.status==='recurred')draft.proof=''
+  return draft
+}
+function matchesView(snapshot,next){return validGeneration(snapshot.generation)&&next?.generation===snapshot.generation&&next.view===snapshot.view}
+// Even an error with an explicit mismatched identity invalidates the sheet.
+function failureResponse(res,result,snapshot){
+  if(res.status===401||res.status===403||['viewChanged','atlasChatUnbound','desktopOnly'].includes(result?.code||result?.error))return 'invalidated'
+  if((result?.view!==undefined||result?.generation!==undefined)&&!matchesView(snapshot,result))return 'invalidated'
+  if(res.ok){
+    if(!result)return 'invalidated'
+    if(result.ok===true&&!matchesView(snapshot,result))return 'invalidated'
+    return result.ok===true?'ok':'error'
+  }
+  return 'error'
+}
+function failureInvalidated(d){
+  if(!d||d.type!=='failures')return
+  d.result=null;d.draft=null;d.error='';d.busy=false;d.saving=false;d.confirm=false
+  d.invalidated=true;d.retryGeneration=null
+  d.id='';d.name='';d.revision='';d.verified=false;d.requestId=null;d.restoreIssue=null;d.add=false
+  d.query='';d.filter='all';d.offset=0;d.scroll=0
+}
+function failureRetryPlan(d,currentGeneration){
+  if(!d||d.type!=='failures'||!d.invalidated||d.busy||!validGeneration(currentGeneration))return {allowed:false,generation:null}
+  return {allowed:true,generation:currentGeneration}
+}
+// A display name alone is not a binding. A new QQ generation requires a
+// deliberate re-entry via the atlas rather than continuation in this sheet.
+function failureFreshSnapshot(snapshot,next){
+  if(!snapshot||!next||next.ok!==true||next.version!=='0.1.9')return false
+  if(!['desktop','qq'].includes(next.view)||next.view!==snapshot.view||next.mode!==snapshot.mode||next.name!==snapshot.name)return false
+  if(next.view==='qq'&&(next.mode!=='dual'||!matchesView(snapshot,next)))return false
+  if(!validGeneration(next.generation)||!Array.isArray(next.rows)||!Array.isArray(next.samples)||!Array.isArray(next.events)||!Number.isFinite(next.now))return false
+  const a=atlasStampState(snapshot),b=atlasStampState(next)
+  if(a==='invalid'||b==='invalid')return false
+  // A new-protocol surface (or a retry shell created from one) must receive a
+  // legal stamp on the fresh full. The value may differ after an invalidation;
+  // only the old backend, which never had a stamp, keeps the legacy path.
+  if((snapshot.requireStamp===true||a==='valid')&&b!=='valid')return false
+  return true
+}
+// No UI or old row references. A retry can only issue two fresh reads.
+async function failureRetry(d,snapshot,signal,read=(url,options)=>fetch(url,options)){
+  const plan=failureRetryPlan(d,snapshot.generation)
+  if(!plan.allowed||signal.aborted)throw Error('inactive')
+  d.busy=true
+  const controller=new AbortController(),stop=()=>controller.abort()
+  const timer=setTimeout(stop,15000),options={signal:controller.signal,cache:'no-store',credentials:'same-origin'}
+  signal.addEventListener('abort',stop,{once:true})
+  try{
+    const res=await read(API+'/atlas?view='+snapshot.view,options)
+    const fresh=await res.json().catch(()=>null)
+    if(controller.signal.aborted||!res.ok||!failureFreshSnapshot(snapshot,fresh))throw Error('viewChanged')
+    const params=new URLSearchParams({view:snapshot.view})
+    const listRes=await read(API+'/failures?'+params,{...options,headers:{'x-memory-generation':fresh.generation}})
+    const result=await listRes.json().catch(()=>null)
+    if(controller.signal.aborted||failureResponse(listRes,result,fresh)!=='ok'||!failurePage(result)||result.offset!==0)throw Error('viewChanged')
+    return {fresh:scopedAtlasSamples(fresh),result}
+  }finally{d.busy=false;clearTimeout(timer);signal.removeEventListener('abort',stop)}
+}
+function failurePage(result){
+  const count=n=>Number.isSafeInteger(n)&&n>=0
+  const stats=result?.stats
+  return !!stats&&[stats.total,stats.unique,stats.repeated,stats.verified,stats.cancelled,result.matched,result.offset].every(count)&&
+    ['tool','turn','memory','pitfall'].every(k=>count(stats.byKind?.[k]))&&Array.isArray(result.items)&&
+    result.items.every(g=>validGeneration(g?.id)&&validGeneration(g.revision)&&typeof g.name==='string'&&typeof g.code==='string'&&
+      ['tool','turn','memory','pitfall'].includes(g.kind)&&['open','verified','recurred'].includes(g.status)&&count(g.count)&&
+      Number.isFinite(g.firstAt)&&Number.isFinite(g.lastAt)&&Array.isArray(g.sources)&&g.sources.every(src=>Number.isFinite(src?.at)))
+}
+function savingReview(d){return d?.type==='failures'&&!!d.busy&&!!d.saving}
+function pageOfIssues(offset,matched){return offset>=matched?Math.max(0,Math.floor((matched-1)/12)*12):offset}
+function mountSurvey(surface,snapshot,go,memo,signal,route,holdReview,review){
   const dual=snapshot.mode==='dual',desktop=snapshot.view==='desktop',shadow=surface.getRootNode()
   const listen=(target,event,fn,opts={})=>target.addEventListener(event,fn,{...(typeof opts==='boolean'?{capture:opts}:opts),signal})
   const rectFor=el=>{
@@ -10445,12 +11344,14 @@ function mountSurvey(surface,snapshot,go,memo,signal,route){
   function cancelAnimationFrame(id){frames.delete(id);window.cancelAnimationFrame(id)}
   signal.addEventListener('abort',()=>{for(const id of frames)window.cancelAnimationFrame(id);frames.clear()},{once:true})
   const restore=()=>{
+    if(memo.generation!==snapshot.generation)return
     for(const key of ['page','kind','zone','days','date','axis','moodAge','unit','period','speed','theme','entrance','grain','scatter','labels','cams','orbitShift']){
       if(memo[key]!==undefined)s[key]=memo[key]
     }
   }
   const save=()=>{
     // View-only options. A different personality never receives text, IDs, filters or history.
+    memo.generation=snapshot.generation
     for(const key of ['page','kind','zone','days','date','axis','moodAge','unit','period','speed','theme','entrance','grain','scatter','labels','cams','orbitShift'])memo[key]=s[key]
   }
   'use strict';
@@ -10460,6 +11361,7 @@ const esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 const {sin,cos,PI,abs,hypot,round}=Math,TAU=PI*2;
 function random(seed){return ()=>((seed=Math.imul(1664525,seed)+1013904223>>>0)/4294967296)}
 const paths={
+ failures:'M5 5a10 10 0 1 1-2 11M5 1v5H.5M12 6v7m0 4v.3',
  graph:'M5 16 11 6m2 0 6 10M7 19h10 M9 4a3 3 0 1 0 6 0 3 3 0 1 0-6 0M1 19a3 3 0 1 0 6 0 3 3 0 1 0-6 0M17 19a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
  clock:'M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0M12 5v7l5 3',orbit:'M5 12a7 7 0 1 0 14 0 7 7 0 1 0-14 0M20 5C16 4-1 13 1 18S26 9 23 6M21 5h.3',mood:'M1 13h5l4-9 5 16 4-9h4',
  search:'M2 10a8 8 0 1 0 16 0 8 8 0 1 0-16 0M16 16l6 6',layers:'M1 9l11-6 11 6-11 6zM1 14l11 6 11-6',down:'M5 9l7 7 7-7',expand:'M2 8V2h6m8 0h6v6m0 8v6h-6m-8 0H2v-6',collapse:'M8 2v6H2m20 0h-6V2M2 16h6v6m8 0v-6h6',
@@ -10762,7 +11664,7 @@ function atlas(){
   const count=counts[i],cls=(count?'':' empty')+(s.focus===i?' focus':''),a='zone:'+i;
   return btn(a,icon(key),'hub'+cls,`${label} · ${count} 条`)+btn(a,`<span class="en">${en}</span><span class="numrow"><b>${label}</b>${bar}<span class="n">${pad(count)}</span></span>`,'cap'+cls,`查看${label}`);
  }).join('');
- view.innerHTML=planeHTML('',`<div class="over">${over}</div>`)+`<div class="legend row"><span><i class="sample recent"></i>近三天</span><span><i class="sample"></i>其他记忆</span><span><i class="pin"></i>本轮命中</span></div><div class="dateStamp row n">${ymd(0)}</div>`;
+ view.innerHTML=planeHTML('',`<div class="over">${over}</div>`)+`<div class="legend row"><span><i class="sample recent"></i>近三天</span><span><i class="sample"></i>其他记忆</span><span><i class="pin"></i>本轮命中</span></div>`+failureNode();
  openPlane();const p=plane;p.members=new Set(shown.map(r=>r.id));
  p.field=paperFieldOrder();p.fieldEdges=paperFieldEdges(p);
  p.hubs=zones.map((_,i)=>({el:$$('.hub')[i],label:$$('.cap')[i],count:counts[i]}));
@@ -11082,7 +11984,7 @@ function positionAtlas(){
   q.material=paperSample(q.x,q.b,0,dy,24*sin(q.x*2.117)+dy*.31);
  }
  for(const [i,item] of p.hubs.entries()){
-  const {el,label}=item;label.hidden=false;
+  const {el,label}=item;label.hidden=false;el.hidden=false;
   item.r=el.offsetWidth/2;item.w=label.offsetWidth;item.h=label.offsetHeight;
   item.edge=i===s.focus?item.r*1.42:item.r+4;
   item.zero=traceY(hubDef[i][0],hubDef[i][1]);
@@ -11101,6 +12003,33 @@ function positionAtlas(){
  p.axis=compact?[156,369,562,800,1229,1036,1444]:hubDef.map(d=>d[0]);
  
 }
+// Evaluate actual screen-space rectangles after zoom. Keep the original paper
+// anchor when clear, otherwise try the nearby gaps before using an edge lane.
+function seatCaption(w,h,q,idealX,idealY,obstacles){
+ const hw=q.w/2,hh=q.h/2,margin=7,dx=hw+q.edge+12,dy=hh+q.edge+12
+ let best=null,score=Infinity
+ const offer=(x,y)=>{
+   x=clamp(x,hw+margin,Math.max(hw+margin,w-hw-margin));y=clamp(y,hh+margin,Math.max(hh+margin,h-hh-margin))
+   let cost=hypot(x-idealX,y-idealY)+.18*hypot(x-q.x,y-q.y)
+   if(cost>=score)return
+   for(const b of obstacles){
+     const ox=hw+b.w/2+margin-abs(b.x-x),oy=hh+b.h/2+margin-abs(b.y-y)
+     if(ox>0&&oy>0)cost+=2000+ox*oy*(b.fixed?4:1)
+     if(cost>=score)return
+   }
+   score=cost;best={x,y}
+ }
+ offer(idealX,idealY)
+ if(score<1000)return best
+ for(const side of [1,-1])for(const d of [0,1,-1,2,-2]){
+   offer(q.x+side*dx,q.y+d*(q.h+10));offer(q.x+d*(hw+10),q.y+side*dy)
+   offer(idealX,idealY+d*(q.h+10))
+ }
+ if(score>=1000)for(let y=hh+margin;y<h;y+=Math.max(10,hh)){
+   offer(hw+margin,y);offer(w-hw-margin,y);offer(q.x,y)
+ }
+ return best
+}
 function movePaperLabels(p){
  const {w,h,compact,cam}=p,ident=cam.k===1&&!cam.x&&!cam.y;
  const u=p.axis.slice(),all=p.hubs;
@@ -11114,13 +12043,20 @@ function movePaperLabels(p){
    u[i]-=du;u[j]+=du;
   }
  }
+ const obstacles=p.fieldEdges.map(b=>({...b,fixed:true}))
  for(const [i,q] of all.entries()){
-  const [home,b,tx,ty,sign,lean]=hubDef[i],[x,y]=p.atPoint(u[i],b),{el,label,edge}=q;
+  const [x,y]=p.atPoint(u[i],hubDef[i][1]),{el,edge}=q;
   q.u=u[i];q.x=x;q.y=y;
+  q.hidden=x+q.r<0||x-q.r>w||y+q.r<0||y-q.r>h
+  el.hidden=q.hidden
+  if(!q.hidden)obstacles.push({x,y,w:edge*2,h:edge*2,fixed:true})
   el.style.left=x.toFixed(2)+'px';el.style.top=y.toFixed(2)+'px';
   // A thin dial on the selected workspace turns; the glyph and type stay upright.
   el.style.setProperty('--turn',p.theta+'rad');
-  if(!s.labels||!ident){label.hidden=true;q.leader=null;continue}
+ }
+ for(const [i,q] of all.entries()){
+  const [home,b,tx,ty,sign,lean]=hubDef[i],{x,y,label,edge}=q;
+  if(!s.labels||q.hidden){label.hidden=true;q.leader=null;continue}
   const hw=q.w/2,hh=q.h/2;
   let lx,ly,leader;
   if(compact){
@@ -11150,6 +12086,16 @@ function movePaperLabels(p){
    leader=[[x,y+sign*edge],[x,ey-sign*dx],[ex,ey],[lx+(lean?-lean:1)*hw,ey]];
    if(!lean)leader.push([lx-hw,ey]);
   }
+  if(!ident&&!compact){lx=x+lean*(hw+12);ly=y+sign*(edge+hh+clamp(h*.1,28,95))}
+  const seat=seatCaption(w,h,q,lx,ly,obstacles)
+  if(!ident||seat.x!==lx||seat.y!==ly){
+    lx=seat.x;ly=seat.y
+    const dx=lx-x,dy=ly-y,dist=Math.max(hypot(dx,dy),1)
+    const k=1/Math.max(abs(dx)/(hw+4),abs(dy)/(hh+4),1)
+    const ex=lx-dx*k,ey=ly-dy*k
+    leader=[[x+dx*edge/dist,y+dy*edge/dist],[(x+ex)/2,(y+ey)/2],[ex,ey]]
+  }
+  obstacles.push({x:lx,y:ly,w:q.w+6,h:q.h+6})
   q.leader=leader;q.lx=lx;q.ly=ly;label.hidden=false;label.style.left=lx.toFixed(2)+'px';label.style.top=ly.toFixed(2)+'px';
  }
 }
@@ -11238,6 +12184,12 @@ function showTip(q){
  if(tipKey!==r.id){tip.innerHTML=`<small>${r.code}　${r.date}　${p.orbit?bands[bandOf(r,s.horizon)]+' · '+round(rate(r,s.horizon))+'%':zones[r.zone][0]} / ${kinds[r.type]}</small><b>${esc(r.title)}</b>`;tipKey=r.id}
  tip.hidden=false;tip.style.left=clamp(rect.left+q.x+14,8,innerWidth-tip.offsetWidth-8)+'px';
  let y=rect.top+q.y-tip.offsetHeight-14;tip.style.top=clamp(y>8?y:rect.top+q.y+14,8,innerHeight-tip.offsetHeight-8)+'px';
+}
+function refreshRecallHover(){
+ if(!plane||hovered==null)return
+ const q=Array.isArray(plane.points)?plane.points.find(point=>point.r.id===hovered):null
+ if(!q||q.hidden||q.veiled){clearHover();return}
+ showTip(q)
 }
 function adjustCamera(){const p=plane;if(!p)return;const {cam:a,w,h}=p;
  a.x=clamp(a.x,-w*(a.k*.5-.12),w*(a.k*.5-.12));a.y=clamp(a.y,-h*(a.k*.5-.12),h*(a.k*.5-.12));
@@ -11814,7 +12766,7 @@ function roundFromEvent(event){
     if(r&&!seen.has(id)){seen.add(id);found.push({r,score:null,reason:'会话检索'})}
   }
   const when=new Date(event.at),clock=pad(when.getHours())+':'+pad(when.getMinutes())
-  return {key:event.key,byId:true,query:clock+' · 第 '+event.turn+' 轮',matches:found,keep:found.length,
+  return {key:event.key,ids:Array.isArray(event.ids)?event.ids.slice():[],byId:true,query:clock+' · 第 '+event.turn+' 轮',matches:found,keep:found.length,
     total:records.length,filter:{kind:0,zone:-1,days:0},missing:found.length<event.ids.length}
 }
 function acceptEvents(events,notify){
@@ -11826,8 +12778,17 @@ function acceptEvents(events,notify){
   lastRound=liveRounds[0]||null
   const personal=s.history.filter(it=>!it.byId)
   s.history=[...liveRounds.filter(it=>it.keep>0),...personal].slice(0,16)
+  let playbackCleared=false
+  if(atlasRecall.current?.byId&&!recallPlaybackStatus(atlasRecall.current,events).valid){atlasRecall.clear();playbackCleared=true}
+  if(s.trace?.byId&&!recallPlaybackStatus(s.trace,events).valid){s.trace=null;playbackCleared=true}
+  if(playbackCleared){
+    if(s.page===2)render();else invalidate()
+    if(s.panel?.type==='detail'&&rec(s.panel.id))paintPanel(false,false)
+    refreshRecallHover()
+  }
   if(notify&&s.panel?.type==='history')paintPanel(false,false)
-  if(!notify||!lastRound)return
+  if(!notify)return
+  if(!lastRound)return
   if(lastRound.missing)toast(mcText('atlasMore'))
   if(s.panel||s.menu||filtered()||s.auto||s.horizon||plane?.drag)return
   if(!lastRound.keep){
@@ -11835,7 +12796,7 @@ function acceptEvents(events,notify){
     if(s.trace?.byId){s.trace=null;render()}
     return
   }
-  if(previous&&previous.key===lastRound.key&&previous.keep===lastRound.keep&&previous.matches.every((v,i)=>lastRound.matches[i].r===v.r))return
+  if(recallPlaybackEqual(previous,lastRound))return
   if(s.page===0&&(!atlasRecall.current||atlasRecall.current.byId)){
     atlasRecall.start(lastRound);invalidate()
   }else if(s.page===2&&s.trace?.byId&&!s.trace.running)showRound(lastRound)
@@ -11875,12 +12836,224 @@ function clearLocalHistory(){
   if(!s.trace?.byId)s.trace=null
   closePanel();render();toast('本页搜索已清空，会话检索记录保留。')
 }
+// A single aggregate node, not an eighth lifespan zone. Its count never
+// participates in atlas placement, hit ranking, or the memory total.
+let failureReadAt=snapshot.now
+function failureStamp(){
+  if(snapshot.failureCount==null)return mcText('failRefreshHint')
+  return mcText('failAsOf')+' '+new Date(failureReadAt).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit',hour12:false})
+}
+function failureLabel(n){return [mcText('failTitle'),mcText('failSum')+' '+n,failureStamp(),mcText('failRefreshHint')].join(' · ')}
+function failureNode(){
+  const n=snapshot.failureCount==null?'—':pad(snapshot.failureCount)
+  return btn('failures',icon('failures')+'<i class="mb-stem"></i><b>'+esc(mcText('failTitle'))+'</b>'+bar+
+    '<span class="n mb-count">'+esc(n)+'</span><span class="mb-date">'+esc(mcText('failSum')+' · '+failureStamp())+'</span>',
+    'mb-review-node',failureLabel(n))
+}
+function updateFailureCount(count){
+  snapshot.failureCount=count
+  if(count!=null)failureReadAt=Date.now()
+  const pin=$('.mb-review-node'),value=count==null?'—':pad(count)
+  if(pin){
+    $('.mb-count',pin).textContent=value
+    $('.mb-date',pin).textContent=mcText('failSum')+' · '+failureStamp()
+    pin.title=failureLabel(value);pin.setAttribute('aria-label',pin.title)
+    if(s.page===0&&plane)plane.fieldEdges=paperFieldEdges(plane)
+  }
+}
+const failureFields=[['trigger','failWhen',180],['version','failVersion',64],['excluded','failExclude',180],['fix','failFix',240],['proof','failProof',200],['avoid','failAvoid',180]]
+const failureKinds={tool:'failTool',turn:'failTurn',memory:'failMemory',pitfall:'failPitfall'}
+const failureStatuses={open:'failOpen',recurred:'failRecurred',verified:'failVerified'}
+const failureTime=at=>new Date(at).toLocaleString(undefined,{dateStyle:'short',timeStyle:'short'})
+const failureButton=(action,key,cls='outline',attrs='')=>btn('failure:'+action,esc(mcText(key)),cls,'',attrs)
+function failureList(d){
+  const t=mcText,{stats,matched,items,offset}=d.result
+  const metrics=[['failTotal',stats.total],['failUnique',stats.unique],['failRepeat',stats.repeated],['failResolved',stats.verified]]
+  const filters=[['all','failAll'],['open','failOpen'],['repeat','failAgain'],['verified','failVerified']]
+  const summary=`<div class="dataNums">${metrics.map(([k,n])=>`<div><span class="n">${n}</span><small>${esc(t(k))}</small></div>`).join('')}</div>`+
+    `<small>${Object.entries(failureKinds).map(([k,label])=>esc(t(label))+' '+stats.byKind[k]).join(' · ')}<br>${esc(t('failCancel'))} ${stats.cancelled}</small>`+
+    `<p class="mb-line small">${esc(t('failScope'))}</p>`
+  const search=`<div class="field">${icon('search')}<input type="search" maxlength="80" autocomplete="off" aria-label="${esc(t('failFind'))}" placeholder="${esc(t('failFind'))}" value="${esc(d.query)}">${failureButton('search','failSearch','solid')}</div>`+
+    `<div class="cluster">${filters.map(([k,label])=>chip('failure:'+k,esc(t(label)),d.filter===k)).join('')}</div>`
+  const entries=items.map((g,i)=>btn('failure:item'+i,
+    `<span class="grow mb-value"><b>${esc(g.name)}${g.kind==='pitfall'?'':' · '+esc(g.code)}</b><small>${esc(t(failureKinds[g.kind]))} · ${esc(t(g.status==='open'&&g.review?'failDraft':failureStatuses[g.status]))} · ${esc(failureTime(g.lastAt))}</small></span><b class="n">×${g.count}</b>${icon('right')}`,'entry')).join('')
+  const pager=matched>12||offset?`<div class="split mb-line">${ib('failure:prev','left',t('failPrev'),offset?'':'disabled')}<span class="n">${Math.min(offset+1,matched)}–${offset+items.length} / ${matched}</span>${ib('failure:next','right',t('failNext'),offset+items.length<matched?'':'disabled')}</div>`:''
+  const empty=stats.total?blank(t('failNotFound'),'',failureButton('reset','failReset')):blank(t('failNone'),t('failEmpty'),'')
+  return `<div class="cluster">${desktop?failureButton('add','failAdd','solid'):''}${failureButton('reload','failReload')}</div>`+summary+
+    (stats.total?search+spacer:'')+(entries||empty)+pager
+}
+function failureDetail(d,g){
+  const t=mcText, review=g.review||{}, row=(key,value)=>`<div class="mb-line"><small>${esc(t(key))}</small><b>${esc(value)}</b></div>`
+  const top=`<small>${esc(t(failureKinds[g.kind]))} · ${esc(t(failureStatuses[g.status]))} · ×${g.count}</small>`+
+    `<h3 class="mb-line">${esc(g.name)}${g.kind==='pitfall'?'':' · '+esc(g.code)}</h3>`
+  if(d.confirm)return top+`<p class="mb-line">${esc(t('failDeleteHelp'))}</p><div class="cluster">${failureButton('cancel','failReturn')}${failureButton('withdraw','failConfirm','solid')}</div>`
+  const note=g.status==='recurred'?t('failOldFix'):g.status==='verified'?'':g.review?t('failDraft'):t('failPending')
+  const actions=desktop?`<div class="cluster">${failureButton('edit','failEdit','solid')}${failureButton('confirm','failWithdraw')}</div>`:''
+  const history=g.sources.map((src,i)=>{
+    const when=failureTime(src.at)+(src.turn==null?'':` · ${t('failRound')} ${src.turn} / ${t('failEvent')} ${src.seq}`)
+    return src.ref&&bySource.has(src.ref)?btn('failure:ref'+i,`<span class="grow">${esc(when)}</span>${icon('right')}`,'entry',t('failView')+' · '+when):`<p class="mb-line small">${esc(when)}</p>`
+  }).join('')
+  return top+actions+(note?`<p class="mb-line blue">${esc(note)}</p>`:'')+
+    (g.laterSuccess?`<p class="mb-line small">${esc(t('failSuccess'))}</p>`:'')+
+    failureFields.map(([k,label])=>review[k]?row(label,review[k]):'').join('')+hr+
+    row('failFirst',failureTime(g.firstAt))+row('failLast',failureTime(g.lastAt))+row('failGroup',g.id.slice(0,10))+
+    hr+`<b>${esc(t('failSource'))}</b>`+history
+}
+function failureForm(d){
+  const fields=d.add?[['title','failName',80]]:failureFields
+  const inputs=fields.map(([name,key,n])=>`<label>${esc(mcText(key))}<textarea data-review="${name}" rows="${name==='version'?1:2}" maxlength="${n}">${esc(d.draft[name]||'')}</textarea></label>`).join('')
+  const save=d.add?failureButton('record','failNew','solid'):failureButton('review',d.verified?'failReopen':'failSave')+failureButton('verify','failVerify','solid')
+  return `<p class="mb-line">${esc(d.add?mcText('failHow'):d.name)}</p><small>${esc(mcText(d.recurred?'failNewProof':'failHint'))}</small>`+inputs+`<div class="cluster">${save}</div>`
+}
+function failureBody(d){
+  const t=mcText
+  if(!d.busy&&!d.error&&!d.result&&!d.draft&&!d.invalidated){void failureFetch(d);return}
+  const warning=d.error?`<p class="mb-error" role="alert">${esc(t(d.error))}</p>`:''
+  let html
+  if(d.busy)html=`<div role="status"><p>${esc(t(d.saving?'failSaving':'failLoad'))}</p><progress aria-label="${esc(t(d.saving?'failSaving':'failLoad'))}"></progress></div>`
+  else if(d.invalidated)html=warning+failureButton('retry','failRetry')
+  else if(d.draft)html=warning+failureForm(d)+(d.error?failureButton('reload','failDiscard'):'')
+  else if(!d.result)html=warning+failureButton('reload','failReload')
+  else if(!d.id)html=warning+failureList(d)
+  else if(!d.result.items.length)html=blank(t('failGone'),'',failureButton('return','failReturn'))
+  else html=warning+failureDetail(d,d.result.items[0])
+  body.innerHTML=`<div class="scroll grow mb-review">${html}</div>`
+  body.setAttribute('aria-busy',String(!!d.busy))
+  for(const button of $$('.shHead button',sheet))button.disabled=savingReview(d)
+  if(d.busy)sheet.focus({preventScroll:true})
+  const field=$('input[type=search]',body)
+  if(field)field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();failureAction(d,'search')}}
+  for(const input of $$('textarea[data-review]',body))input.oninput=()=>{d.draft[input.dataset.review]=input.value}
+}
+// This also covers a source opened from the sheet. Retain only the fact that
+// the entry point was the console, never a parent with stale rows or drafts.
+function expireReview(){
+  if(signal.aborted)return false
+  const chain=[...s.stack,s.panel],d=chain.find(item=>item?.type==='failures')
+  if(!d)return false
+  const fromConsole=chain.some(item=>item?.type==='console'),writing=savingReview(s.panel)
+  for(const item of chain)failureInvalidated(item)
+  d.title=mcText('failTitle');d.error=writing?'failUnconfirmed':'failInvalidated'
+  s.panel=d;s.stack.length=0;s.returnFocus=null
+  layer.classList.remove('orbit-focus','compact','detail')
+  paintPanel()
+  const {view,mode,name,generation}=snapshot
+  holdReview({view,mode,name,generation},fromConsole)
+  return true
+}
+// Only a still-visible sheet may consume its own response.
+async function failureFetch(d,write,ref){
+  if(d.busy||d.invalidated||signal.aborted||s.panel!==d)return
+  d.busy=true;d.saving=!!write;d.error='';failureBody(d)
+  if(write){
+    updateFailureCount(null)
+    for(const parent of s.stack)if(parent.type==='failures'){
+      parent.result=null;parent.error='';parent.confirm=false
+    }
+  }
+  const controller=new AbortController(),stop=()=>controller.abort()
+  const pending=()=>!signal.aborted&&s.panel===d
+  const timer=setTimeout(stop,15000)
+  signal.addEventListener('abort',stop,{once:true})
+  try{
+    const params=new URLSearchParams({view:snapshot.view})
+    if(!write){
+      if(d.id)params.set('id',d.id)
+      else for(const key of ['query','filter','offset'])params.set(key,d[key])
+    }
+    const options={signal:controller.signal,cache:'no-store',credentials:'same-origin',headers:{'x-memory-generation':snapshot.generation}}
+    if(write)Object.assign(options,{method:'POST',headers:{...options.headers,'content-type':'application/json'},body:JSON.stringify(write)})
+    const res=await fetch(API+'/failures?'+params,options),result=await res.json().catch(()=>null)
+    if(!pending())return
+    const verdict=failureResponse(res,result,snapshot)
+    if(verdict==='invalidated')return expireReview()
+    if(controller.signal.aborted)throw Error('timeout')
+    if(verdict!=='ok')throw Error(result?.code||'request')
+    if(write){
+      if(write.action!=='withdraw'&&!validGeneration(result.id))throw Error('request')
+      d.busy=false
+      // Refresh all affected ancestors instead of reusing a pre-save list.
+      while(s.stack.at(-1)?.type==='failures' && s.stack.at(-1).id)s.stack.pop()
+      const list=s.stack.at(-1)
+      if(list?.type==='failures'){list.result=null;list.scroll=0;list.error='';list.offset=0}
+      if(write.action==='withdraw')back()
+      else openPanel({type:'failures',title:mcText('failDetails'),id:result.id},true)
+      toast(mcText(write.action==='withdraw'?'failRemoved':'failSaved'));return
+    }
+    if(!failurePage(result)||(d.id&&result.items.some(g=>g.id!==d.id)))throw Error('request')
+    if(!d.id&&d.offset>0&&d.offset>=result.matched){
+      d.offset=pageOfIssues(d.offset,result.matched);d.busy=false;return void failureFetch(d)
+    }
+    d.result=result;d.busy=false;d.invalidated=false;updateFailureCount(result.stats.total)
+    if(ref){
+      const g=result.items[0],r=bySource.get(ref)
+      if(!r||!g?.sources.some(src=>src.ref===ref))throw Error('gone')
+      // Revalidate the projection as well as the ledger. Never open previously
+      // loaded full text for an edited, expired, or downgraded source.
+      d.busy=true
+      const check=await fetch(API+'/atlas?view='+snapshot.view,options),live=await check.json().catch(()=>null)
+      if(!pending())return
+      if(!check.ok||!matchesView(snapshot,live)||!failureFreshSnapshot(snapshot,live))return expireReview()
+      if(controller.signal.aborted)throw Error('timeout')
+      const oldRow=Array.isArray(snapshot.rows)?snapshot.rows.find(x=>x.id===ref):null,row=live.rows?.find(x=>x.id===ref)
+      if(!oldRow||!row||atlasCanonical(oldRow)!==atlasCanonical(row))throw Error('gone')
+      if(row.level!==r.level||row.text!==r.body||row.kind!==r.kind)throw Error('gone')
+      d.busy=false;d.result=null;detail(r.id,[r]);return
+    }
+    paintPanel(!!d.restoreIssue,false)
+  }catch(e){
+    if(!pending())return
+    d.busy=false;d.result=null;d.confirm=false
+    d.error=({conflict:'failConflict',invalid:'failInvalid',gone:'failGone','evidence-required':'failNeed'})[e.message]||(write?'failWrite':'failRead')
+    updateFailureCount(null)
+    paintPanel()
+  }finally{clearTimeout(timer);signal.removeEventListener('abort',stop)}
+}
+function failureAction(d,key){
+  if(d.busy||d.invalidated||signal.aborted||s.panel!==d)return
+  const group=d.result?.items?.[0]
+  if(key==='return'){
+    const parent=s.stack.at(-1);if(parent?.type==='failures'){parent.result=null;parent.error=''}
+    return back()
+  }
+  if(key==='reload'&&d.draft){
+    const parent=s.stack.at(-1);if(parent?.type==='failures'){parent.result=null;parent.error='';parent.confirm=false}
+    return back()
+  }
+  if(key.startsWith('item')){
+    const g=d.result?.items[Number(key.slice(4))]
+    if(g){d.restoreIssue=g.id;openPanel({type:'failures',title:mcText('failDetails'),id:g.id})}
+    return
+  }
+  if(key.startsWith('ref')){
+    const ref=group?.sources[Number(key.slice(3))]?.ref
+    if(ref)void failureFetch(d,null,ref)
+    return
+  }
+  if(key==='add'&&desktop)return openPanel({type:'failures',title:mcText('failAdd'),add:true,draft:{},requestId:crypto.randomUUID()})
+  if(key==='edit'&&group&&desktop)return openPanel({type:'failures',title:mcText('failEdit'),draft:reviewDraft(group),recurred:group.status==='recurred',name:group.name,id:group.id,revision:group.revision,verified:group.status==='verified'})
+  if(key==='confirm'||key==='cancel'){d.confirm=key==='confirm';d.scroll=0;paintPanel(true);return}
+  if(key==='withdraw'&&d.confirm&&group&&desktop)return void failureFetch(d,{action:key,id:group.id,revision:group.revision})
+  if(d.draft&&desktop){
+    if(key==='record'&&d.add)return void failureFetch(d,{action:key,requestId:d.requestId,title:d.draft.title})
+    if(['review','verify'].includes(key)&&!d.add)return void failureFetch(d,{action:key,id:d.id,revision:d.revision,...d.draft})
+    return
+  }
+  if(['open','all','repeat','verified','search','reset'].includes(key)){
+    d.query=key==='reset'?'':($('input[type=search]',body)?.value||'').trim()
+    if(key!=='search')d.filter=key==='reset'?'all':key
+    d.offset=0
+  }else if(key==='prev'||key==='next')d.offset=Math.max(0,d.offset+(key==='prev'?-12:12))
+  else if(key==='reload')d.offset=0
+  else return
+  d.scroll=0;void failureFetch(d)
+}
 function summaryPanel(n,home){
   const label=desktop?(dual?'双人格双端 · 桌面':'桌面独立模式'):'双人格双端 · QQ 只读'
-  const buttons=[btn('refreshSnapshot',mcText('atlasRefresh'),'outline')]
+  const buttons=[btn('failures',icon('failures')+mcText('failTitle'),'outline'),btn('refreshSnapshot',mcText('atlasRefresh'),'outline')]
   if(desktop)buttons.push(btn('manager:manage',mcText('atlasTools'),'outline'),btn('manager:budget',mcText('atlasBudget'),'outline'),btn('manager:old',mcText('atlasArchive'),'outline'),btn('manager:note','写随手笔记','outline'),btn('manager:promise','管理约定','outline'))
   const metrics=[[n,'当前可见'],[shown.filter(r=>!r.age).length,'当天新增'],[shown.filter(r=>r.pinned).length,'常驻记录'],[liveRounds.length,'最近检索轮次']]
-  return `<p class="desc">${esc(snapshot.name)} · ${label}</p><p class="small">记忆测绘 0.1.7　/　经典 3.11 · 星线定格</p><div class="dataNums">${metrics.map(([v,k])=>`<div><span class="n">${v}</span><small>${k}</small></div>`).join('')}</div><p class="desc small">${dual?'点左上角「记忆测绘」切换人格。':''}只显示当前身份的可见记录。手动搜索与时间推演不计入真实召回，不给记录续期。</p>${spacer}<div class="cluster">${buttons.join('')}</div>${hr}${zones.map(([label,,key],i)=>btn('zone:'+i,`${icon(key)}<span class="grow">${label}</span><span class="n">${i?home[i]:snapshot.archiveCount}</span>${icon('right')}`,'entry')).join('')}`
+  return `<p class="desc">${esc(snapshot.name)} · ${label}</p><p class="small">${esc(mcText('atlasTitle'))} 0.1.9 R3 · ${esc(BUILD)}</p><div class="dataNums">${metrics.map(([v,k])=>`<div><span class="n">${v}</span><small>${k}</small></div>`).join('')}</div><p class="desc small">${dual?'点左上角「记忆测绘」切换人格。':''}只显示当前身份的可见记录。手动搜索和时间推演不计入真实召回，不给记录续期。</p>${spacer}<div class="cluster">${buttons.join('')}</div>${hr}${zones.map(([label,,key],i)=>btn('zone:'+i,`${icon(key)}<span class="grow">${label}</span><span class="n">${i?home[i]:snapshot.archiveCount}</span>${icon('right')}`,'entry')).join('')}`
 }
 
 
@@ -11991,7 +13164,7 @@ function moveDate(d){if(!timeGroups.length)return;const i=timeGroups.findIndex(g
 function observedAges(){return [...moodDays.keys()].filter(a=>a>=0&&(!s.days||a<s.days)).sort((a,b)=>a-b)}
 function mood(){
   const ages=observedAges();
-  if(!ages.length){view.innerHTML='<div class="content">'+blank('暂无情绪采样','当前人格在此范围内还没有完整的九维记录。',filtered()?btn('clear','清除筛选','solid'):btn('refreshSnapshot',mcText('atlasRefresh'),'outline'))+'</div>';return}
+  if(!ages.length){view.innerHTML='<div class="content">'+blank('暂无情绪采样',desktop?'当前人格在此范围内还没有完整的九维记录。':mcText('driveMissing'),filtered()?btn('clear','清除筛选','solid'):btn('refreshSnapshot',mcText('atlasRefresh'),'outline'))+'</div>';return}
   if(!ages.includes(s.moodAge))s.moodAge=ages[0];
   const j=ages.indexOf(s.moodAge),prev=ages[j+1],today=shown.filter(r=>r.age===s.moodAge);
   const mean=age=>moodDays.get(age)?.map(v=>round(v))||[];
@@ -12006,17 +13179,20 @@ function mood(){
  const vertex=(i,r)=>[300+r*sin(i*TAU/9),275-r*cos(i*TAU/9)];
  const poly=vals=>dims.map((_,i)=>vertex(i,1.86*vals[i]).map(x=>x.toFixed(2)).join(',')).join(' ');
  const angle=vertex(s.axis,186);
+ const regions=moodTargets(values,(i,r)=>vertex(i,186*r),true);
+ const hot=i=>regions[i].map(pt=>pt.map(x=>x.toFixed(2)).join(',')).join(' ');
  const svg=`<svg viewBox="0 0 600 545" aria-label="九维情绪雷达，选择维度可查看趋势">
  ${[20,40,60,80,100].map(v=>`<polygon fill="none" stroke="${v===100?'#777c74':'#c1c4bd'}" points="${poly(dims.map(()=>v))}"/>`).join('')}
  ${dims.map((_,i)=>`<path d="M300 275 L${vertex(i,186).join(' ')}" stroke="#afb3ab" stroke-dasharray="3 4"/>`).join('')}
  <path d="M300 275 L${angle.join(' ')}" stroke="var(--accent)" stroke-width="1.5"/>
  ${prev==null?'':`<polygon fill="none" points="${poly(prior)}" stroke="#73776f" stroke-width="1.75" stroke-dasharray="5 5"/>`}
  <polygon fill="var(--accent)" fill-opacity=".065" stroke="var(--accent)" stroke-width="2" points="${poly(values)}"/>
- ${dims.map((n,i)=>{const [x,y]=vertex(i,236),[px,py]=vertex(i,values[i]*1.86);return `<g class="axis ${s.axis===i?'sel':''}" data-a="axis:${i}" tabindex="0" role="button" aria-label="${n} ${values[i]}"><circle cx="${px}" cy="${py}" r="${s.axis===i?7:4.5}" fill="var(--accent)" stroke="var(--paper)" stroke-width="2"/><rect x="${x-43}" y="${y-32}" width="86" height="64" fill="transparent"/><text x="${x}" y="${y-5}" text-anchor="middle" font-size="${mobile()?22:18}" font-weight="700">${n}</text><text class="n" x="${x}" y="${y+20}" text-anchor="middle" font-size="21">${values[i]}</text></g>`}).join('')}
+ ${dims.map((n,i)=>{const [x,y]=vertex(i,236);return `<g class="axis ${s.axis===i?'sel':''}" data-a="axis:${i}" tabindex="0" role="button" aria-pressed="${s.axis===i}" aria-label="${n} ${values[i]}"><polygon points="${hot(i)}" fill="transparent" pointer-events="all"/><polygon points="${hot(i+dims.length)}" fill="transparent" pointer-events="all"/><text x="${x}" y="${y-5}" text-anchor="middle" font-size="${mobile()?22:18}" font-weight="700">${n}</text><text class="n" x="${x}" y="${y+20}" text-anchor="middle" font-size="21">${values[i]}</text></g>`}).join('')}
  </svg>`;
  const delta=values[s.axis]-prior[s.axis];
- view.innerHTML=`<div class="radar">${svg}</div><section class="side moodSide"><div class="sheet-head split"><div class="row">${ib('moveday:1','left','上一个有记录的日期',prev==null?'disabled':'')}<span class="section-title n">${ymd(s.moodAge)}</span>${ib('moveday:-1','right','下一个有记录的日期',j===0?'disabled':'')}</div><small>人格日均</small></div>
+ view.innerHTML=`<div class="radar">${svg}</div><section class="side moodSide"><div class="sheet-head split"><div class="row">${ib('moveday:1','left','上一个有记录的日期',prev==null?'disabled':'')}<span class="section-title n">${ymd(s.moodAge)}</span>${ib('moveday:-1','right','下一个有记录的日期',j===0?'disabled':'')}</div><small>${esc(mcText(desktop?'driveMean':'driveChatMean'))}</small></div>
  <div class="split"><div class="row"><span class="score blue">${values[s.axis]}</span><b class="section-title">${dims[s.axis]}</b></div><small>${prev==null?'无前次观测':`虚线 ${md(prev)}　${delta>0?'+':''}${delta}`}</small></div>
+ <p class="mb-explain" aria-live="polite">${esc(mcText('drive'+s.axis))} ${desktop?esc(mcText('driver'+s.axis)):''}<small>${esc(mcText('driveIntro'))} ${desktop?'':esc(mcText('driveSource'))}</small></p>
  ${histogram(data,s.moodAge,'mday')}<div class="split"><b>当日片段 · ${today.length}</b>${btn('showDay','查看当日'+icon('right'),'mini','',today.length?'':'disabled')}</div>
  <div class="scroll grow">${today.map(r=>entry(r,r.time)).join('')}</div></section>`;
 }
@@ -12033,7 +13209,7 @@ function openPanel(data,replace=false){
  s.panel=data;app.inert=true;layer.hidden=false;syncGraph();paintPanel(true,entering);
 }
 function closePanel(restore=true){
- if(!s.panel)return;
+ if(!s.panel||savingReview(s.panel))return;
  const top=restore?s.panel.returnLook:null;
  releaseStar();layer.classList.remove('orbit-focus','compact');
  panelEntrance.stop();s.panel=null;s.stack.length=0;layer.hidden=true;app.inert=false;body.innerHTML='';$('#connector').innerHTML='';
@@ -12041,8 +13217,17 @@ function closePanel(restore=true){
  if(top!=null)restoreLook(top);
 }
 function dismissSheet(){if(s.panel?.preview&&s.stack.length)back();else closePanel()}
-function back(){if(!s.stack.length)return closePanel();s.panel=s.stack.pop();if(s.panel.type==='detail')s.selected=s.panel.id;paintPanel(true,false)}
+function back(){
+ if(savingReview(s.panel))return
+ if(!s.stack.length)return closePanel()
+ s.panel=s.stack.pop();if(s.panel.type==='detail')s.selected=s.panel.id
+ if(s.panel.type==='failures'&&!s.panel.draft){s.panel.result=null;s.panel.error='';s.panel.confirm=false}
+ paintPanel(true,false)
+}
 function sourcePoint(){
+ if(s.panel?.type==='failures' && s.page===0){
+   const pin=$('.mb-review-node .i');if(pin){const box=rectFor(pin);return {x:box.left+box.width/2,y:box.top+box.height/2}}
+ }
  if(!plane)return null;const box=rectFor(plane.el),d=s.panel;
  let q=d.type==='detail'?plane.points.find(p=>p.r.id===d.id):d.zone!=null?plane.hubs[d.zone]:null;
  if(q&&!q.hidden&&!q.veiled&&q.x>=0&&q.x<=plane.w&&q.y>=0&&q.y<=plane.h)return {x:box.left+q.x,y:box.top+q.y};return null;
@@ -12080,24 +13265,32 @@ function paintPanel(enter=false,animate=false){
  const d=s.panel;if(!d)return;
  const priorAction=shadow.activeElement?.dataset?.a,priorSetting=shadow.activeElement?.dataset?.setting;
  const priorScroll=!enter?$('.scroll',body)?.scrollTop:0;
- const eng={detail:'MEMORY RECORD',search:'LOCAL SEARCH',list:'ARCHIVE INDEX',console:'CONTROL DESK',history:'SEARCH HISTORY',explain:'MATCHING NOTES'};
+ const eng={detail:'MEMORY RECORD',search:'LOCAL SEARCH',list:'ARCHIVE INDEX',console:'CONTROL DESK',history:'SEARCH HISTORY',explain:'MATCHING NOTES',failures:'FAILURE REVIEW'};
  $('.shHead').innerHTML=`<div class="row">${s.stack.length?ib('back','back','返回上一层'):''}<div><div class="en">${eng[d.type]}　/　${desktop?'DESKTOP':'QQ'}</div><h2 id="panelTitle">${esc(d.title)}</h2></div></div>${ib('close','close','关闭')}`;
- body.innerHTML='';
+ body.innerHTML='';body.removeAttribute('aria-busy');
  if(d.type==='list'||d.type==='search')listBody(d);
  if(d.type==='detail')detailBody(d);
  if(d.type==='console')consoleBody(d);
+ if(d.type==='failures')failureBody(d);
  if(d.type==='history')body.innerHTML=`<div class="scroll grow accentLine">${s.history.map((q,i)=>btn('round:'+i,`<div class="grow"><b class="ttl ellipsis">${esc(q.query)}</b><small>${q.byId?'会话召回':'本页搜索'} · ${q.keep} 条</small></div>${icon('replay')}`,'entry')).join('')||blank('暂无检索记录','按 / 输入关键词，播放一轮检索轨迹。',btn('search','检索记忆','solid'))}</div><div class="shFoot split"><small>最近会话与本页搜索。</small>${s.history.some(item=>!item.byId)?btn('clearHistory','清除本页搜索','outline'):''}</div>`;
  if(d.type==='explain')body.innerHTML=`<div class="scroll grow accentLine"><p class="desc">在当前筛选内逐条查找。空格分开的词必须全部出现，优先匹配编号、标题，再看标签、正文和归档信息。</p>${specs([['记录编号','18 分'],['标题','12 分'],['标签','8 分'],['正文','4 分'],['分区、日期、类型','2 分']])}${hr}<p class="desc">每个词只计最高一项。同分按时间倒序，最多取前八条点亮。图谱用亮蓝环标出召回，普通小点仍作参照。轨道上，常驻点和卫星按召回顺序亮起并连线，空心圈仅表示候选。完整顺序见右侧列表。</p><p class="desc muted">图谱按位置从左到右点亮召回记录；轨道按本页打分顺序回放。它展示匹配过程，不表示实际交付或被模型采用。</p></div>`;
 
- if(plane)paint();dock();
+ if(!d.invalidated){if(plane)paint();dock()}
  if(d.scroll&&$('.scroll',body))$('.scroll',body).scrollTop=d.scroll;
- const field=$('input[type=search]',body);if(enter)(field&&!mobile()?field:sheet).focus({preventScroll:true});
+ const field=$('input[type=search]',body);if(enter){
+   let target=field&&!mobile()?field:sheet
+   if(d.type==='failures'&&d.restoreIssue&&d.result){
+     const index=d.result.items.findIndex(item=>item.id===d.restoreIssue)
+     target=$(`[data-a="failure:item${index}"]`,body)||target;delete d.restoreIssue
+   }
+   target.focus({preventScroll:true})
+ }
  else {
   const scroller=$('.scroll',body);if(scroller&&priorScroll!=null)scroller.scrollTop=priorScroll;
   const replacement=$$('[data-a],[data-setting]',sheet).find(e=>!e.disabled&&((priorAction&&e.dataset.a===priorAction)||(priorSetting&&e.dataset.setting===priorSetting)));
   (replacement||sheet).focus({preventScroll:true});
  }
- if(animate)panelEntrance.play();else inkMotion.cancel();
+ if(animate&&d.type!=='failures')panelEntrance.play();else inkMotion.cancel();
 }
 function listBody(d){
  const search=d.type==='search',note=desktop&&(d.zone===6||d.zone===4);
@@ -12128,7 +13321,7 @@ function detailBody(d){
  body.innerHTML=`<div class="scroll grow"><div class="split accentLine"><span class="n blue">${r.code}　/　${kinds[r.type]}</span><small>${r.date}　${r.time}</small></div>
  <h3 class="detailTitle">${esc(r.title)}</h3><p class="desc">${esc(r.body)}</p>${spacer}<div class="cluster tags">${r.tags.map(v=>`<span># ${esc(v)}</span>`).join('')}</div>
  ${specs([['所属分区',zones[r.zone][0]],[day?`推演 +${day} 天`:'当前保留',`${bands[bandOf(r,day)]} · ${level(r,day)} · ${Math.round(rate(r,day))}%`],...(match?[[round.byId?'会话检索':'本页搜索',`第 ${rank+1} 位 · ${rank<round.keep?'召回':'候选'}`],['匹配依据',round.byId?'会话实际命中':`${esc(match.reason)} · ${match.score} 分`]]:[])])}
- ${day?'<p class="keyline muted">正文显示当前可读内容，未来保留状态只作推演。</p>':''}${spacer}<div class="cluster">${['图谱定位','时间轴','轨道定位','当天情绪'].map((v,i)=>i===3&&!moodDays.has(r.age)?'':btn('locate:'+i,icon(tabs[i][3])+v,'chip')).join('')}</div>
+ ${day?'<p class="keyline muted">正文显示当前可读内容，未来保留状态只作推演。</p>':''}${spacer}<div class="cluster">${recordLocator(snapshot,r,day)?btn('recordSource',icon('edit')+esc(mcText('recordLink')),'chip'):''}${['图谱定位','时间轴','轨道定位','当天情绪'].map((v,i)=>i===3&&!moodDays.has(r.age)?'':btn('locate:'+i,icon(tabs[i][3])+v,'chip')).join('')}</div>
  ${peers.length?`${hr}<b>相关记录</b>${spacer}${peers.map(other=>entry(other,other.code,false,'related:'+other.id)).join('')}`:''}</div>
  <div class="shFoot split">${ib('next:-1','left','上一条',d.rows.length<2?'disabled':'')}<span class="n">${idx+1}　/　${d.rows.length}</span>${ib('next:1','right','下一条',d.rows.length<2?'disabled':'')}</div>`;
 }
@@ -12270,9 +13463,16 @@ function action(key,el){
  const [a,v]=key.split(':'),i=Number(v),d=s.panel,tr=s.trace;
  if(!menu.hidden&&!menu.contains(el)&&a!=='look'&&a!=='filter')hideMenu();
  switch(a){
+ case 'failures':openPanel({type:'failures',title:mcText('failTitle'),filter:'all',query:'',offset:0});break;
+ case 'failure':if(d?.type==='failures')failureAction(d,v,el);break;
  case 'switchIdentity':if(dual)go(desktop?'qq':'desktop');break;
   case 'refreshSnapshot':go(snapshot.view,'',true);break;
   case 'manager':if(desktop)go('desktop',v);break;
+  case 'recordSource':{
+   const locator=desktop&&d?.type==='detail'&&d.id===s.selected&&recordLocator(snapshot,rec(d.id),s.page===2?s.horizon:0);
+   if(locator)go('desktop','manage',false,locator);else toast(mcText('recordChanged'));
+   break;
+  }
   case 'home':releaseStar();orbitTiming.clear();atlasRecall.clear();s.orbitShift=0;t=0;clearFilter();s.cams[0]=cam();s.selected=0;s.focus=3;s.horizon=0;s.trace=null;page(0);break;
  case 'page':page(i);break;
  case 'full':fullscreen();break;
@@ -12330,7 +13530,7 @@ function action(key,el){
  case 'newer':moveDate(-1);break;
  case 'latest':moveDate(-10000);break;
  case 'period':s.period=i;renderMood();break;
- case 'axis':s.axis=i;renderMood();break;
+  case 'axis':s.axis=i;renderMood();$(`[data-a="axis:${i}"]`,view)?.focus({preventScroll:true});break;
  case 'mday':s.moodAge=i;s.selected=0;renderMood();break;
  case 'moveday':{const ages=observedAges();s.moodAge=ages[clamp(ages.indexOf(s.moodAge)+i,0,ages.length-1)];s.selected=0;renderMood();break}
  case 'showDay':s.date=s.moodAge;s.unit=0;page(1);break;
@@ -12353,7 +13553,10 @@ listen(surface,'pointerdown',e=>{
  surface.classList.add('no-hover');const el=e.target.closest('[data-a]');if(!el||el.disabled||el.closest('#menu'))return;clearHoverUI();
 },{capture:true});
 listen(surface,'click',e=>{
- if(e.target===layer){dismissSheet();return}
+ if(e.target===layer){
+   if(s.panel?.type==='failures'&&(s.panel.busy||s.panel.draft||e.detail>1))return
+   dismissSheet();return
+ }
  const el=e.target.closest('[data-a]');
  if(!el){if(!menu.contains(e.target))hideMenu();return}
  if(!el.disabled&&(!s.panel||sheet.contains(el))){action(el.dataset.a,el);if(e.detail>0&&!el.matches('.search')){el.blur();if(!s.panel&&!shadow.activeElement)surface.focus({preventScroll:true})}}
@@ -12367,8 +13570,9 @@ listen(surface,'keydown',e=>{
  }
  if(s.panel&&key==='Tab'){
   const focus=$$('button:not(:disabled),input,textarea,select,[tabindex="0"]',sheet).filter(el=>el.getClientRects().length);
+  if(!focus.length){e.preventDefault();sheet.focus({preventScroll:true});return}
   if(e.shiftKey&&(shadow.activeElement===sheet||shadow.activeElement===focus[0])){e.preventDefault();focus.at(-1)?.focus()}
-  else if(!e.shiftKey&&shadow.activeElement===focus.at(-1)){e.preventDefault();focus[0]?.focus()}return;
+  else if(!e.shiftKey&&(shadow.activeElement===sheet||shadow.activeElement===focus.at(-1))){e.preventDefault();focus[0]?.focus()}return;
  }
  if(field||e.defaultPrevented)return;
  if(s.panel){if(key==='ArrowLeft'||key==='ArrowRight')changeRecord(key==='ArrowLeft'?-1:1);return}
@@ -12444,7 +13648,7 @@ function paperFieldOrder(){
 
 function paperFieldEdges(p){
  const box=rectFor(p.el);
- return ['#title','#viewtools','.legend','.dateStamp'].map(key=>{
+ return ['#title','#viewtools','.legend','.mb-review-node'].map(key=>{
   const b=rectFor($(key));
   return {x:b.left-box.left+b.width/2,y:b.top-box.top+b.height/2,w:b.width,h:b.height};
  });
@@ -13450,14 +14654,21 @@ const panelTiles = (() => {
   ro.observe(surface);signal.addEventListener('abort',()=>ro.disconnect(),{once:true})
   paper();appearance();initBars();render()
   acceptEvents(snapshot.events,false)
-  if(route.serial){brand.focus({preventScroll:true});toast(route.refresh?mcText('atlasRefreshOK'):identity)}
+  if(review){
+    updateFailureCount(review.result.stats.total)
+    if(review.fromConsole)s.stack.push({type:'console',title:'控制台',tab:0})
+    openPanel({type:'failures',title:mcText('failTitle'),filter:'all',query:'',offset:0,result:review.result})
+    s.returnFocus=$(review.fromConsole?'[data-a="console"]':'.mb-review-node')||brand
+  }else if(route.serial){brand.focus({preventScroll:true});toast(route.refresh?mcText('atlasRefreshOK'):identity)}
   else if(!records.length)toast(mcText('atlasEmpty'))
   let offline=false
   return {
-    save,
+    save,expireReview,
+    get snapshot(){return snapshot},
+    get legacyNoStamp(){return atlasStampState(snapshot)==='legacy'},
     stop(){clearTimeout(toastTimer);panelEntrance.stop();inkMotion.cancel();ro.disconnect();plane=null},
     update(next){
-      if(next.mode!==snapshot.mode||next.name!==snapshot.name){go('desktop');return}
+      if(!matchesAtlasSnapshot(snapshot,next)||next.mode!==snapshot.mode||next.name!==snapshot.name){if(!expireReview())go('invalidated');return}
       offline=false;acceptEvents(next.events,true)
     },
     offline(){if(!offline)toast(mcText('atlasNoSignal'));offline=true}
@@ -13515,6 +14726,6 @@ const panelTiles = (() => {
       }
     }
 
-    return { name: 'memory-brain-atlas-017', inject: ['slots', 'locale'], apply: apply }
+    return { name: 'memory-brain-atlas-019-r3', inject: ['slots', 'locale'], apply: apply }
   },
 })

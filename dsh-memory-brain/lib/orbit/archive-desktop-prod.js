@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createArchiveDesktopService } from './archive-desktop-service.js'
 import { openSourceArchive } from './archive-partitions.js'
+import { sessionBinding } from './chat-map.js'
 
 // 生产用的完整归档入口。这里只做「接线」，不做「导入」：
 // 归档内容必须由一个可信的宿主适配器按 committed 序列写进分区（archive-ingest + archive-commit），
@@ -50,10 +51,14 @@ export function grantTable(root, io = { readFileSync }) {
   try {
     const sources = readGrants(root, io)
     if (!sources) return null
-    const out = {}
+    const out = Object.create(null)
     for (const [name, entry] of Object.entries(sources)) {
-      if (!entry || entry.enabled !== true || typeof entry.version !== 'string' || !entry.version) continue
-      out[name] = { enabled: true, version: entry.version }
+      // The installed reader only proves desktop sessions. A different source
+      // requires its own trusted adapter, not another label in the request.
+      if (name !== 'desktop' || entry?.enabled !== true || typeof entry.version !== 'string' || !entry.version.trim()) continue
+      const from = Object.hasOwn(entry, 'from') ? entry.from : 0
+      if (!Number.isSafeInteger(from) || from < 0 || from > 8640000000000000) continue
+      out[name] = { enabled: true, version: entry.version, from }
     }
     return out
   } catch {
@@ -67,6 +72,11 @@ export function hasGrant(root, source, io = { readFileSync }) {
   return Boolean(table && table[source])
 }
 
+export function desktopGrant(root, io) {
+  const entry = grantTable(root, io)?.desktop
+  return entry ? { ...entry, revision: JSON.stringify([entry.version, entry.from]) } : null
+}
+
 // admit 返回可信 principal（kind 必须为 'owner'）。指纹只用来识别「换了人」，
 // 不用来识别「同一个人」：指纹一致才沿用同一个 seat；一个可比字段都没有时退回对象引用比较。
 export function createProductionArchiveDesktop({ admit, root, io = { readFileSync } } = {}) {
@@ -75,18 +85,9 @@ export function createProductionArchiveDesktop({ admit, root, io = { readFileSyn
 
   const seats = new WeakMap()
   const resolveGrant = (reader, source) => {
-    if (reader?.kind !== 'desktop-owner') return null
-    let sources
-    try {
-      sources = readGrants(root, io)
-    } catch {
-      return null // 授权文件坏了按「没授权」处理，不能按「全开」处理
-    }
-    const entry = sources?.[source]
-    if (!entry || entry.enabled !== true) return null
-    // source 必须由调用方指定的来源回填，不能让授权表自己声明「我是谁」——
-    // 否则凡是有一条授权的来源，都能拿别人的 source 值去借道。
-    return { enabled: true, source, version: entry.version }
+    if (reader?.kind !== 'desktop-owner' || source !== 'desktop') return null
+    const entry = desktopGrant(root, io)
+    return entry ? { enabled: true, source, version: entry.revision } : null
   }
 
   const admitFor = async (request) => {
@@ -108,6 +109,15 @@ export function createProductionArchiveDesktop({ admit, root, io = { readFileSyn
     resolveGrant,
     // 读的是「这个来源下所有会话分区合并后的一份」：会话各有一条游标，合并对上层透明。
     // 单独一个会话坏了会让整份 unavailable —— 半个归档比没有更糟，看上去像「这段没聊过」。
-    openPartition: (source) => openSourceArchive({ root, source }),
+    openPartition(source) {
+      const grant = desktopGrant(root, io)
+      if (!grant) throw Error('source unavailable')
+      return openSourceArchive({ root, source, allowSession(id, snapshot) {
+        const bound = snapshot.binding
+        return bound?.kind === 'desktop-standard-v1' && bound.sessionId === id && bound.from === grant.from &&
+          sessionBinding(id) === '' && snapshot.rows.every(row => row?.source === 'desktop' &&
+            row.id === `${id}:${row.seq}` && ['host-user','host-agent'].includes(row.evidence) && row.at >= grant.from)
+      } })
+    },
   })
 }

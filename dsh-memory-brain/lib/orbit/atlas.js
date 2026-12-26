@@ -1,17 +1,25 @@
 // 桌面 / QQ 同源星图的只读投影。视图与配置均不参与授权推断：只认可信配置指定的唯一聊天键。
-import { createHash } from 'node:crypto'
+import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { anchorOf } from './engine.js'
-import { getAtom, listAtoms } from './store.js'
+import { listAtoms, STORE_PATH } from './store.js'
 import { modelMemory } from './model-memory.js'
 import { readTrace } from './trace.js'
-import { readHistory } from './heart-history.js'
-import { readFileSync } from 'node:fs'
+import { failureOperation } from './failures.js'
+import { readHistory, readChatHistory } from './heart-history.js'
+import { readFileSync, statSync } from 'node:fs'
 import { heartSelfFile } from './portable.js'
-import { sessionBinding, isChatKey } from './chat-map.js'
+import { sessionBinding, isChatKey, boundSessionIds } from './chat-map.js'
 import { SCOPE_HER, SCOPE_SELF, SINGLE_IDENTITY, scopeOfSession, visibleTo } from './scope.js'
-import { verifiedOrigin, sessionIdOfAtomId } from './session-origin.js'
+import { verifiedOrigin, conflictingOrigin, sessionIdOfAtomId } from './session-origin.js'
 
-export const ATLAS_VERSION = '0.1.7'
+export const ATLAS_VERSION = '0.1.9'
+// This per-process marker is for display invalidation only, not authorization.
+// Do not expose a stable hash of a small, enumerable chat number to the UI.
+const viewSalt = randomBytes(32)
+export function atlasGeneration(viewer) {
+  const mapped = viewer.scope === SCOPE_HER ? boundSessionIds(viewer.chatKey) : null
+  return createHmac('sha256',viewSalt).update(JSON.stringify([viewer.scope,viewer.chatKey,mapped])).digest('hex').slice(0,32)
+}
 export const ATLAS_DRIVE_KEYS = Object.freeze([
   'attachment', 'intimacy', 'joy', 'curiosity', 'social', 'duty', 'reflection', 'stress', 'fatigue',
 ])
@@ -50,7 +58,7 @@ function sessionIdsOf(atom) {
 /** 会话来源以持久化真相为准；进程内已实证的旧采集来源保留，但不以聊天键反推来源。 */
 function trustedQQSession(sid, cache) {
   if (cache?.has(sid)) return cache.get(sid)
-  const trusted = scopeOfSession(sid) === SCOPE_HER || verifiedOrigin(sid) === 'qq'
+  const trusted = !conflictingOrigin(sid) && (scopeOfSession(sid) === SCOPE_HER || verifiedOrigin(sid) === 'qq')
   cache?.set(sid, trusted)
   return trusted
 }
@@ -86,7 +94,7 @@ function rowOf(atom, projected) {
   }
 }
 
-function readAtlasEvents(viewer, view, now, rowIds, originCache) {
+function readAtlasEvents(viewer, view, rowIds) {
   const { events } = readTrace(viewer.scope, {
     limit: 1000,
     chatKey: viewer.chatKey,
@@ -96,22 +104,15 @@ function readAtlasEvents(viewer, view, now, rowIds, originCache) {
     const ids = []
     for (const rawId of event.ids) {
       const id = atlasId(rawId)
-      const visible = rowIds
-        ? rowIds.has(id)
-        : (() => {
-            const atom = getAtom(rawId)
-            return Boolean(atom) && visibleAtom(atom, viewer, originCache) && Boolean(modelMemory(atom, now))
-          })()
-      if (visible && !ids.includes(id)) ids.push(id)
+      if (rowIds.has(id) && !ids.includes(id)) ids.push(id)
     }
     return { key: String(event.key), at: Number(event.at) || 0, turn: Number(event.turn), ids }
   })
 }
 
-function readAtlasSamples(view, now, { hasQQRows = false } = {}) {
-  const scope = view === 'qq' ? SCOPE_HER : SCOPE_SELF
-  // QQ 心境无逐聊天存储；只有当前视图确有通过会话绑定检查的可见记录才放出数值。
-  if (scope === SCOPE_HER && !hasQQRows) return []
+function readAtlasSamples(view, now, chatKey, visibleSessions) {
+  // Unpartitioned QQ personality samples are not evidence about a given chat.
+  if (view === 'qq') return readChatHistory(chatKey, visibleSessions, now)
   const project = (source, at) => {
     if (!source || typeof source !== 'object' || Array.isArray(source)) return null
     const drives = {}
@@ -124,7 +125,7 @@ function readAtlasSamples(view, now, { hasQQRows = false } = {}) {
     return Number.isFinite(at) ? { at, drives } : null
   }
   const samples = []
-  for (const sample of readHistory(scope, 7, now)) {
+  for (const sample of readHistory(SCOPE_SELF, 7, now)) {
     const row = project(sample?.drives, Number(sample?.at))
     if (row) samples.push(row)
   }
@@ -150,10 +151,11 @@ function readAtlasSamples(view, now, { hasQQRows = false } = {}) {
 }
 
 /**
- * 返回 HTTP 状态与严格白名单响应。trace 模式不扫描全库，只核对轨迹里出现的可见条目。
+ * 返回 HTTP 状态与严格白名单响应。轻量响应仍须复查可见投影：
+ * 从未命中过的搜索结果、面板和时间轴也可能在本次轮询前失效。
  * 不调用任何写入、唤回、补采集或标题刷新函数。
  */
-export function atlasPayload(settings, view, { now = Date.now(), trace = false } = {}) {
+export function atlasViewer(settings, view) {
   if (view !== 'desktop' && view !== 'qq') return { status: 400, body: { ok: false, error: 'invalidView' } }
   if (view === 'qq' && settings.mode !== 'dual') return { status: 403, body: { ok: false, error: 'desktopOnly' } }
   // 仅接受唯一的规范聊天键；不把零、符号或前导零当作可推断授权的等价 ID。
@@ -161,23 +163,44 @@ export function atlasPayload(settings, view, { now = Date.now(), trace = false }
   if (view === 'qq' && (!isChatKey(settings.chatKey) || !canonicalKey)) {
     return { status: 409, body: { ok: false, error: 'atlasChatUnbound' } }
   }
-  const at = Number.isFinite(Number(now)) ? Number(now) : Date.now()
   const viewer = view === 'qq'
     ? { scope: SCOPE_HER, chatKey: settings.chatKey }
     : { scope: SCOPE_SELF, chatKey: '' }
+  return {status:200,viewer}
+}
+
+// Local race detector only. Never export the global file timestamp or digest:
+// edits in a different chat must not become observable through contentStamp.
+function storeVersion() {
+  const s = statSync(STORE_PATH, { bigint:true, throwIfNoEntry:false })
+  return s ? [s.dev,s.ino,s.size,s.ctimeNs,s.mtimeNs].join(':') : 'missing'
+}
+
+export function atlasPayload(settings, view, { now = Date.now(), trace = false } = {}) {
+  const grant = atlasViewer(settings,view)
+  if (!grant.viewer) return grant
+  const {viewer} = grant
+  const generation = atlasGeneration(viewer)
+  const start = storeVersion()
+  const deliver = body => start === storeVersion() && generation === atlasGeneration(viewer)
+    ? {status:200,body} : {status:409,body:{ok:false,error:'viewChanged'}}
+  const at = Number.isFinite(Number(now)) ? Number(now) : Date.now()
   const base = {
     ok: true,
     version: ATLAS_VERSION,
+    generation,
     mode: settings.mode,
     view,
     name: view === 'qq' ? settings.qqName : settings.desktopName,
     now: at,
   }
   const originCache = view === 'qq' ? new Map() : null
-  if (trace) return { status: 200, body: { ...base, events: readAtlasEvents(viewer, view, at, null, originCache) } }
-
   const rows = []
   const rowIds = new Set()
+  const visibleSessions = new Set()
+  // Only the final, already filtered UI projection participates. Neither raw
+  // text, hidden rows, access counters, wall time nor trace playback do.
+  const content = createHmac('sha256',viewSalt).update('atlas-content-v1\0').update(generation)
   let archiveCount = 0
   for (const atom of listAtoms()) {
     if (!visibleAtom(atom, viewer, originCache)) continue
@@ -187,17 +210,23 @@ export function atlasPayload(settings, view, { now = Date.now(), trace = false }
       continue
     }
     const row = rowOf(atom, projected)
-    rows.push(row)
+    content.update('\n').update(JSON.stringify(row))
+    if (!trace) rows.push(row)
     rowIds.add(row.id)
+    if (view === 'qq') for (const sid of sessionIdsOf(atom)) visibleSessions.add(sid)
   }
-  return {
-    status: 200,
-    body: {
+  const samples = readAtlasSamples(view, at, viewer.chatKey, visibleSessions)
+  base.contentStamp = content.update('\n').update(JSON.stringify([archiveCount,samples])).digest('hex').slice(0,32)
+  const events = readAtlasEvents(viewer, view, rowIds)
+  if (trace) return deliver({ ...base, events })
+  const summary = failureOperation(viewer,{action:'stats'},{now:at})
+  return deliver({
       ...base,
       rows,
-      events: readAtlasEvents(viewer, view, at, rowIds, originCache),
-      samples: readAtlasSamples(view, at, { hasQQRows: rows.length > 0 }),
+       events,
+      ...(view === 'qq' ? {sampleScope:'chat-session-v1'} : {}),
+       samples,
       archiveCount,
-    },
-  }
+      failureCount:summary.ok ? summary.stats.total : null,
+  })
 }

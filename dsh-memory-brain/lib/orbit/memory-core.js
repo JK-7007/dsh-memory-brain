@@ -8,8 +8,9 @@ import { visibleTo } from './scope.js'
 import { memoryViewer } from './viewer.js'
 import { chatKeyOfSession } from './chat-map.js'
 import { dayKeyOf, dayStart, digestLine, stripDrafts, worth, sessionParagraph } from './digest.js'
-import { readTrace } from './trace.js'
+import { readTrace, trackRecall } from './trace.js'
 import { clearSearchCache, searchStats } from './recall-search.js'
+import { identifyProject, projectPlan } from './projects.js'
 
 export const MODES = { minimal: 300, saver: 800, balanced: 1600, deep: 3200 }
 const choices = ['auto', ...Object.keys(MODES), 'custom']
@@ -28,6 +29,7 @@ const S = hostSchema()
 export const coreConfig = S && S.object({
   memoryMode: S.union(choices.map(v => S.const(v))).default('auto').volatile(),
   memoryBudget: S.number().min(300).max(3200).step(1).default(1600).volatile(),
+  debugJournal: S.boolean().default(false).volatile(),
   // 星图视图与绑定属于部署配置，不做成网页可改的字段。
   atlasMode: S.union([S.const('desktop'), S.const('dual')]).default('desktop'),
   atlasChatKey: S.string().default(''),
@@ -146,10 +148,60 @@ export function createMemoryCore(ctx, config = {}) {
     } catch {}
     return effectiveBudget(settings(), s.input, s.window)
   }
+  function subject(session, text) {
+    const s=state(session.id)
+    s.preview=null
+    s.project=identifyProject(session,text,s.before)
+    s.query=text.length<=1600?text:''
+    return s.project
+  }
+  // rc.4 claims the initial inbox batch BEFORE assembly, but appends the
+  // user/message AFTER refreshContext. A claim is a read-only preview, not
+  // permission to persist, bill or carry a project into the next turn.
+  function claim({agent,message,turn}={}) {
+    const session=agent?.session, s=sessions.get(session?.id)
+    if (!s || agent.id!==session.id || s.turn!==turn || s.closed || memoryViewer(session)?.scope!=='self') return
+    if (message?.source?.kind!=='user' || message.role!=='user' || !Array.isArray(message.content)) return
+    const text=message.content.filter(b=>b?.type==='text' && typeof b.text==='string').map(b=>b.text).join('\n').trim()
+    if (!text) return
+    const old=s.preview??s.query
+    s.preview=[old,text].filter(Boolean).join('\n').slice(0,1601)
+  }
+  function projectFor(session) {
+    const s=sessions.get(session?.id)
+    return s?.project && identifyProject(session,s.query,s.before)===s.project ? s.project : null
+  }
+  function recordPlan(session,record,mode) {
+    const s=state(session.id)
+    s.plan={...record,mode}
+    const frame=frames.get(s.key)
+    if (frame) frame.plan=s.plan
+  }
   function paragraph(session) {
     const viewer = memoryViewer(session)
     if (!viewer) return ''
     const budget = limitFor(session), { mode } = settings()
+    if (viewer.scope==='self') {
+      const s=state(session.id)
+      const query=s.preview??s.query??''
+      // Only a previously committed turn can authorize an implicit continuation.
+      const prior=s.before??null
+      const plan=projectPlan(session,query,budget,estimate,{current:prior,currentAuthorized:prior!==null})
+      if (plan) {
+        // Never persist project text in the legacy paragraph cache. Even when
+        // no alias matches, do not backfill the budget with other projects.
+        const fallbackPlan=()=>{
+          if (plan.status==='unavailable') return {text:'',items:[],parts:{},tokens:0,budget,duplicates:0}
+          const now=Date.now(), people=listAtoms().filter(a=>['person','persona'].includes(a.kind) && visibleTo(a,viewer))
+            .map(a=>modelMemory(a,now)).filter(Boolean)
+          return packMemory(people,now,Math.min(budget,300))
+        }
+        const {text,items,parts,duplicates,tokens}=plan.text?plan:fallbackPlan()
+        if (estimate(text)>budget || memoryViewer(session)?.scope!=='self') return ''
+        recordPlan(session,{items:items.map(({id,section,tokens,field,match})=>({id,section,tokens,field,match})),parts,duplicates,tokens,budget,projectId:plan.id,stamp:roundId(text)},mode)
+        return text
+      }
+    }
     const key = 'core016:' + viewer.scope + ':' + viewer.chatKey + ':' + mode + ':' + budget
     const json = sessionParagraph(key, session.id, (track, now) => {
       const start = new Date(dayStart(dayKeyOf(now))); start.setDate(start.getDate() - 3)
@@ -160,27 +212,66 @@ export function createMemoryCore(ctx, config = {}) {
     if (!json) return ''
     const { text, ...record } = JSON.parse(json)
     if (typeof text !== 'string' || record.budget !== budget || estimate(text) > budget) return ''
-    const s = state(session.id)
-    s.plan = { ...record, mode }
-    const frame = frames.get(s.key)
-    if (frame) frame.plan = s.plan
+    recordPlan(session,record,mode)
     return text
   }
-  function begin(sid, key) {
+  function admitted(session,source,seq) {
+    const s=sessions.get(session.id),frame=frames.get(s?.key),plan=frame?.plan
+    if (!s || s.closed || !plan?.projectId || source?.kind!=='runtime-context' || source.form!=='snapshot' ||
+        !Array.isArray(source.sections) || !Number.isSafeInteger(seq) || seq<=frame.lastContextSeq) return
+    const rows=source.sections.filter(r=>r?.name==='memory-brain:core')
+    if (rows.length!==1 || typeof rows[0].text!=='string' || roundId(rows[0].text)!==plan.stamp) return
+    frame.lastContextSeq=seq
+    frame.pending=plan
+    frame.estimates.admitted+=plan.tokens
+  }
+  function answered(session,turn,at) {
+    const s=sessions.get(session.id),frame=frames.get(s?.key),plan=frame?.pending
+    if (!s || s.closed || s.turn!==turn || !plan) return
+    frame.pending=null
+    if (projectFor(session)!==plan.projectId) return
+    const live=projectPlan(session,s.query,plan.budget,estimate,{current:s.before,currentAuthorized:s.before!=null})
+    if (!live?.text || live.id!==plan.projectId || roundId(live.text)!==plan.stamp) return
+    const ids=[...new Set(live.items.map(item=>item.id))]
+    if (ids.length) trackRecall({sessionId:session.id,scope:'self',chatKey:'',turn,source:'auto',ids,at})
+  }
+  function finish(sid,turn,accepted) {
+    const s=sessions.get(sid)
+    if (!s || s.turn!==turn || s.closed) return
+    s.closed=true;s.preview=null
+    if (!accepted) {s.before=null;s.project=null;s.query=''}
+    const f=frames.get(s.key)
+    if (f) f.pending=null
+  }
+  function begin(sid, key,turn) {
     if (!key || chatKeyOfSession(sid)) return
     const s = state(sid)
-    s.key = key
-    bound(frames, key, { sid, plan: s.plan || null, usage: null }, 40)
+    if (s.key===key || Number.isSafeInteger(turn) && turn<=s.turn) return
+    s.before=s.closed && turn===s.turn+1 ? s.project || null : null
+    s.turn=turn;s.preview=null;s.closed=false
+    s.project=null; s.query=''; s.plan=null; s.key=key
+    bound(frames, key, { sid, plan:null, usage:null, estimates:{search:0,expand:0,admitted:0} }, 40)
   }
-  function usage(sid, value, at) {
+  function usage(sid, value, at,seq,turn) {
     const s = sessions.get(sid), frame = s && frames.get(s.key)
-    if (!frame || !value) return
+    if (!frame || s.closed || !value || (turn!=null && s.turn!=null && turn!==s.turn)) return
+    if (Number.isSafeInteger(seq)) {
+      if (seq<0 || seq<=frame.lastSeq) return
+      frame.lastSeq=seq
+    }
     const input = value.inputTokens ?? value.input_tokens ?? value.promptTokens ?? value.prompt_tokens
     const output = value.outputTokens ?? value.output_tokens ?? value.completion_tokens
     if (!Number.isFinite(input) || input < 0) return
     s.input = input
-    frame.usage = { at, input, output: Number.isFinite(output) && output >= 0 ? output : null }
+    const prev=frame.usage, out=Number.isFinite(output) && output>=0 ? output : null
+    frame.usage = { at, input:(prev?.input??0)+input, output:out===null || prev?.output===null?null:(prev?.output??0)+out,
+      receipts:(prev?.receipts??0)+1 }
     s.trend = [...s.trend.slice(-15), input]
+  }
+  function measuredText(sid,key,text) {
+    const frame=frames.get(sessions.get(sid)?.key)
+    if (frame && (key==='search' || key==='expand')) frame.estimates[key]+=estimate(text)
+    return text
   }
   function measured(sid, elapsed, result) {
     if (chatKeyOfSession(sid)) return
@@ -201,7 +292,7 @@ export function createMemoryCore(ctx, config = {}) {
     })
     const plan = frame?.plan
     const result = {
-      ok: true, version: '0.1.7', settings: settings(), total: rows.length,
+      ok: true, version: '0.1.9', settings: settings(), total: rows.length,
       atlasMode: field(config.atlasMode) === 'dual' ? 'dual' : 'desktop',
       today: rows.filter(a => a.createdAt >= today && a.createdAt <= now).length,
       writable: !!(ctx.fiber?.entry && ctx.get?.('configEditor') && coreConfig),
@@ -220,13 +311,14 @@ export function createMemoryCore(ctx, config = {}) {
           !frames.get(last.key)?.queried, ids, counts: Object.fromEntries(ids.map(id => [id, counts[id] ?? 0])) } : null
     }
     if (detail) {
-      Object.assign(result, { usage: frame?.usage || null, trend: s?.trend || [], window: s?.window || null,
+      Object.assign(result, { usage: frame?.usage || null, estimates:frame?{...frame.estimates,auto:plan?.tokens??null}:null,
+        trend: s?.trend || [], window: s?.window || null,
         search: { calls: searches.calls, found: searches.found, lastMs: searches.lastMs,
           meanMs: searches.calls ? +(searches.totalMs / searches.calls).toFixed(2) : null, ...searchStats() } })
       if (plan) Object.assign(result.plan, { parts: plan.parts, duplicates: plan.duplicates,
         items: plan.items.flatMap(item => {
           const a = projection(item.id, now)
-          return a ? [{ ...item, label: label(a) }] : []
+          return a && item.section!=='project' ? [{ ...item, label: label(a) }] : []
         }) })
     }
     return result
@@ -249,6 +341,6 @@ export function createMemoryCore(ctx, config = {}) {
       return saved.mode === input.mode && saved.budget === budget ? { ok: true, settings: saved } : error('notApplied')
     } catch { return error('saveFailed') }
   }
-  return { settings, limitFor, paragraph, begin, usage, measured, snapshot, change,
+  return { settings, limitFor, paragraph, begin, finish, claim, admitted, answered, subject, projectFor, usage, measured, measuredText, snapshot, change,
     dispose() { sessions.clear(); frames.clear(); clearSearchCache() } }
 }

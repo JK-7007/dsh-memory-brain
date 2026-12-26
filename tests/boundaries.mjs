@@ -70,7 +70,12 @@ if(baseline){
   assert.equal(graph.stats.links,0);assert.equal(graph.stats.atoms,1)
   await api('touch?scope=self',400,{id:'item-0',kind:'recall'})
   assert.equal(get('item-0').lastEffectiveUseAt,0)
-  await api('edit?scope=self',200,{id:'item-0',title:'修订',text:'修订后的内容'})
+  const expectedRevision=(await api('node?scope=self&id=item-0')).node.editRevision
+  assert.match(expectedRevision,/^[0-9a-f]{32}$/)
+  await api('edit?scope=self',409,{id:'item-0',text:'没有版本的旧稿'})
+  await api('edit?scope=self',200,{id:'item-0',expectedRevision,title:'修订',text:'修订后的内容'})
+  await api('edit?scope=self',409,{id:'item-0',expectedRevision,text:'另一个窗口的旧稿'})
+  assert.equal(store.getPersistedAtom('item-0').text,'修订后的内容')
   assert.doesNotMatch(await tool(desk,'memory_read',{id:'item-0'}),/ORIGINAL|桃花标记/)
   assert.doesNotMatch(JSON.stringify(await api('graph?scope=self')),/桃花标记0/)
   assert.ok(store.forgetAtom('item-0'))

@@ -4,20 +4,65 @@
 //   - 只收 turn/end 已出现、且 reason 是 completed / max-tokens 的回合（半途中断的不算归档）；
 //   - 只收宿主事件里 source.kind === 'user' 的入站，和 assistant/message 的出站；
 //   - 工具参数、内部提示词、凭据一律不进归档；
-//   - 游标按**全部**事件的 seq 推进（归档器的设计如此：被排除的事件也要计入游标，
-//     否则第一次遇到 tool/call 就会因为跳号停下，永远写不进去）。
+//   - 游标按**全部**事件的 seq 推进（归档器的设计如此：被排除的事件也要计入游标）。
 //
-// 本模块只做「事件 → 每条的处置」的纯映射；写盘由 archive-store 的 append 负责。
+// V4 的 user/message.data 直接就是 UserMessage；旧版把它放在 data.message。
+// 两种形状都在这里归一，且只留下归档器需要的短字段：工具参数 / 结果的大对象不会
+// 被带进待提交批次。本模块只做纯映射，写盘由 archive-store 的 append 负责。
 const TEXT_OF = (blocks) => Array.isArray(blocks)
   ? blocks.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n').trim()
   : ''
 
 const COMPLETED = new Set(['completed', 'max-tokens'])
 
+/** 只有 completed / max-tokens 是完整、可归档的回合收尾。 */
+export function isCompletedArchiveTurn(reason) {
+  return COMPLETED.has(reason?.kind)
+}
+
+const KIND_OF = (type) => type === 'user/message' ? 'host-user' : type === 'assistant/message' ? 'host-agent'
+  : type === 'tool/call' || type === 'tool/result' ? 'tool-arguments'
+  : 'internal-prompt'
+
+/**
+ * 把一个回合内事件压成归档器可核验的最小记录（暂定 ordinary 处置）。
+ * 返回值不是原始宿主事件：不保留 data / 工具参数 / 工具结果等大对象。
+ */
+export function compactArchiveEvent({ sessionId, source, event } = {}) {
+  const { seq, type, data } = event ?? {}
+  const rawAt = event?.time
+  // 宿主事件时间必须是有效的 Unix 毫秒数；缺失/无效时不允许用当前时间伪造，
+  // 否则一条旧消息可能被改成“现在”而穿过 from 起点。此类正文只作 withheld 推进游标。
+  const validTime = typeof rawAt === 'number' && Number.isFinite(rawAt) && rawAt >= 0
+    && Number.isFinite(new Date(rawAt).getTime())
+  const at = validTime ? rawAt : 0
+  const base = { seq, source, committed: true, turnDisposition: 'ordinary', kind: KIND_OF(type), at }
+
+  if (type === 'user/message') {
+    // V4: data = UserMessage；历史形状: data.message = UserMessage。
+    const message = data?.message ?? data
+    if (message?.source?.kind !== 'user') return base
+    const text = TEXT_OF(message.content)
+    if (!text || !validTime) return base
+    return {
+      ...base, at, id: `${sessionId}:${seq}`, speakerRef: 'owner', text,
+    }
+  }
+  if (type === 'assistant/message') {
+    if (data?.interrupted) return base
+    const text = TEXT_OF(data?.message?.content)
+    if (!text || !validTime) return base
+    return {
+      ...base, at, id: `${sessionId}:${seq}`, speakerRef: 'agent', text,
+    }
+  }
+  return base
+}
+
 /**
  * @returns {{ status, events, rows }}
  *   status = committed 时才允许写盘；rows 是真正要归档的行（按 seq 索引）。
- *   events 是**整回合全部事件**，要原样交给 append —— 游标靠它们推进。
+ *   events 是整回合全部事件的精简批注，要交给 append —— 游标靠它们推进。
  */
 export function archiveRowsOfTurn({ sessionId, turn, events, source, from = 0, turnDisposition = 'ordinary' } = {}) {
   if (typeof sessionId !== 'string' || !sessionId) return { status: 'invalid', events: [], rows: [] }
@@ -26,59 +71,50 @@ export function archiveRowsOfTurn({ sessionId, turn, events, source, from = 0, t
   if (!Array.isArray(events) || !events.length) return { status: 'empty', events: [], rows: [] }
 
   let sawEnd = false
+  let sawStart = false
   const rows = new Map()
-  const ordered = []
+  const annotated = []
   for (const event of events) {
     const { seq, type, data } = event ?? {}
     if (!Number.isSafeInteger(seq) || seq < 0) return { status: 'invalid', events: [], rows: [] }
-    ordered.push(event)
+    if (type === 'turn/start') {
+      if (sawStart || !Number.isSafeInteger(data?.turn) || data.turn < 0 || data.turn !== turn) {
+        return { status: 'invalid', events: [], rows: [] }
+      }
+      sawStart = true
+    }
     if (type === 'turn/end') {
-      if (!COMPLETED.has(data?.reason?.kind)) return { status: 'interrupted', events: [], rows: [] }
+      if (sawEnd || !Number.isSafeInteger(data?.turn) || data.turn !== turn) {
+        return { status: 'invalid', events: [], rows: [] }
+      }
+      if (!isCompletedArchiveTurn(data?.reason)) return { status: 'interrupted', events: [], rows: [] }
       sawEnd = true
-      continue
+    } else if (sawEnd) {
+      return { status: 'invalid', events: [], rows: [] } // end 之后不该再有本回合的事件
     }
-    if (sawEnd) return { status: 'invalid', events: [], rows: [] } // end 之后不该再有本回合的事件
-    if (type === 'user/message') {
-      const message = data?.message ?? data
-      if (message?.source?.kind !== 'user') continue
-      const text = TEXT_OF(message.content)
-      if (!text) continue
-      rows.set(seq, {
-        source, seq, at: Number(event.time) || 0, evidence: 'host-user', speakerRef: 'owner',
-        id: `${sessionId}:${seq}`, text,
-      })
-      continue
+
+    const compact = compactArchiveEvent({ sessionId, source, event })
+    compact.turnDisposition = turnDisposition
+    if (compact.id && compact.speakerRef && compact.text) {
+      const row = {
+        id: compact.id,
+        source,
+        seq,
+        at: compact.at,
+        evidence: compact.speakerRef === 'owner' ? 'host-user' : 'host-agent',
+        speakerRef: compact.speakerRef,
+        text: compact.text,
+      }
+      if (row.at >= from) rows.set(seq, row)
+      else {
+        // 早于起点的行不归档；去掉行字段后由归档器作为已处置（不落行）推进游标。
+        delete compact.id
+        delete compact.speakerRef
+        delete compact.text
+      }
     }
-    if (type === 'assistant/message') {
-      if (data?.interrupted) continue
-      const text = TEXT_OF(data?.message?.content)
-      if (!text) continue
-      rows.set(seq, {
-        source, seq, at: Number(event.time) || 0, evidence: 'host-agent', speakerRef: 'agent',
-        id: `${sessionId}:${seq}`, text,
-      })
-    }
+    annotated.push(compact)
   }
   if (!sawEnd) return { status: 'unfinished', events: [], rows: [] }
-  // 早于起点的行丢掉；但事件仍然交给游标推进。
-  for (const [seq, row] of rows) if (row.at < from) rows.delete(seq)
-  for (const row of rows.values()) if (!row.at) row.at = Date.now()
-  // 交给 append 的事件要带上「已提交」、来源与处置块：归档器要求这三项来自可信读法，
-  // 而不是消息正文自报。工具类事件映射成 skip 集里的 kind，这样它是「排除」而不是「未知」。
-  // 归档器要求 id / speakerRef / text / at 都来自可信读法，不能从正文自报。
-  // 所以有行的消息把行上的身份字段补进去；没有行的（工具、turn/start）只带 kind 让它被「排除」。
-  const annotated = ordered.map((event) => {
-    const row = rows.get(event.seq)
-    const base = {
-      ...event, source, committed: true, turnDisposition, kind: KIND_OF(event.type),
-      // 归档器按 at 判「早于起点」，必须给一个数字；宿主事件用的是 time。
-      at: Number(event.time) || 0,
-    }
-    return row ? { ...base, id: row.id, speakerRef: row.speakerRef, text: row.text } : base
-  })
   return { status: 'committed', events: annotated, rows, turnDisposition }
 }
-
-const KIND_OF = (type) => type === 'user/message' ? 'host-user'  : type === 'assistant/message' ? 'host-agent'
-  : type === 'tool/call' || type === 'tool/result' ? 'tool-arguments'
-  : 'internal-prompt'

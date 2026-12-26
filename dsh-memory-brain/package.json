@@ -1,6 +1,6 @@
 {
   "name": "dsh-memory-brain",
-  "version": "0.1.7",
+  "version": "0.1.9",
   "description": "记忆测绘：用纸墨双链、时间轴和星线轨道回看真实记忆，支持桌面独立与双人格双端。",
   "license": "MIT",
   "type": "module",

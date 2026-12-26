@@ -94,3 +94,10 @@ export function sessionBinding(sid) {
   if (!Object.hasOwn(map,sid)) return ''
   return isChatKey(map[sid]) ? map[sid] : null
 }
+
+// Host-only input to the atlas generation marker. Never project the session list.
+export function boundSessionIds(key) {
+  const map = load()
+  if (!map || !isChatKey(key)) return null
+  return Object.keys(map).filter(id => map[id] === key).sort()
+}

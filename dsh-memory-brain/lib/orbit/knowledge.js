@@ -12,7 +12,8 @@
  *   - 旧库不自动迁移：复制 or 猜测归属一律不做，缺省只搜这台机上已经写进来的知识。
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { withFileLease, replaceVerified } from './file-transaction.js'
 import { join } from 'node:path'
 import { ROOT } from './store.js'
 
@@ -71,17 +72,12 @@ function readStore(scope, chatKey) {
 
 function writeStore(scope, chatKey, store, doc) {
   const file = storePath(scope, chatKey)
-  const tmp = file + '.' + randomUUID() + '.tmp'
   try {
-    mkdirSync(join(ROOT, 'knowledge', scopeFolder(scope, chatKey)), { recursive: true })
-    writeFileSync(tmp, JSON.stringify({ version: KNOWLEDGE_VERSION, docs: store.docs }, null, 1), { flag: 'wx' })
-    renameSync(tmp, file)
+    replaceVerified(file, JSON.stringify(store, null, 1))
     const persisted = readStore(scope, chatKey).store.docs.find((item) => item.id === doc.id)
     return persisted && revisionOf(persisted) === revisionOf(doc) ? persisted : null
   } catch {
     return null
-  } finally {
-    try { rmSync(tmp, { force: true }) } catch { /* do not mask the commit result */ }
   }
 }
 
@@ -320,6 +316,10 @@ export function readDocument(viewer, id, { version = null, offset = 0, chars = 4
 /** 写入：新正文 = 新版本；旧版本原样留在库里，并指向它（supersedes）。 */
 export function saveDocument(viewer, input = {}) {
   if (!validViewer(viewer)) return { ok: false, error: 'valid viewer required' }
+  try { return withFileLease(storePath(viewer.scope,viewer.chatKey),()=>saveLocked(viewer,input),{waitMs:700}) }
+  catch { return unavailable() }
+}
+function saveLocked(viewer,input) {
   const scope = viewer.scope
   const title = String(input.title ?? '').trim().slice(0, 120)
   const body = String(input.body ?? '').trim()
@@ -361,8 +361,12 @@ export function saveDocument(viewer, input = {}) {
 
 /** Internal write entry: the owner route must authenticate the desktop caller.
  * Every new grant is explicitly bounded (expiresAt or ttlMs); old grants are never refreshed. */
-export function setDocumentShare(viewer, { doc: id, version, expectedRevision, enabled, expiresAt, ttlMs } = {}, recipient) {
+export function setDocumentShare(viewer, options = {}, recipient) {
   if (!validViewer(viewer) || viewer.scope !== 'self') return { ok: false, code: 'forbidden', error: 'desktop self required' }
+  try { return withFileLease(storePath('self',''),()=>shareLocked(options,recipient)) }
+  catch { return unavailable() }
+}
+function shareLocked({doc:id,version,expectedRevision,enabled,expiresAt,ttlMs},recipient) {
   if (typeof id !== 'string' || !id || !Number.isSafeInteger(version) || version < 1 ||
     typeof expectedRevision !== 'string' || !expectedRevision || typeof enabled !== 'boolean') {
     return { ok: false, code: 'invalid', error: 'document, version, revision and enabled required' }

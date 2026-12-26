@@ -20,11 +20,11 @@ export function sessionDirOf(root, source, sessionId) {
 }
 
 /** 取（必要时创建）一个会话自己的分区。openArchivePartition 不会建目录，append 会静默失败。 */
-export function openSessionPartition(root, source, sessionId, { io = fs } = {}) {
+export function openSessionPartition(root, source, sessionId, { io = fs, binding } = {}) {
   const dir = sessionDirOf(root, source, sessionId)
   if (!dir) throw new TypeError('explicit session partition required')
   io.mkdirSync(dir, { recursive: true })
-  return openArchivePartition(dir, source, { io })
+  return openArchivePartition(dir, source, { io, binding })
 }
 
 function listSessionDirs(root, source, io) {
@@ -38,7 +38,7 @@ function listSessionDirs(root, source, io) {
  * 把某个来源下所有会话分区合并成一份快照。
  * 任何分区读坏了就整份 unavailable —— 半个归档比没有归档更糟（看上去像「这段没聊过」）。
  */
-export function readSourceArchive({ root, source, io = fs } = {}) {
+export function readSourceArchive({ root, source, io = fs, allowSession } = {}) {
   if (typeof root !== 'string' || !path.isAbsolute(root)) throw new TypeError('explicit archive root required')
   if (!SAFE.test(String(source ?? ''))) throw new TypeError('explicit source required')
   const rows = []
@@ -47,14 +47,15 @@ export function readSourceArchive({ root, source, io = fs } = {}) {
   for (const sessionId of listSessionDirs(root, source, io)) {
     const snapshot = openArchivePartition(sessionDirOf(root, source, sessionId), source, { io }).read()
     if (!Array.isArray(snapshot.rows) || !Array.isArray(snapshot.cards)) throw new Error('invalid archive snapshot')
-    rows.push(...snapshot.rows)
-    cards.push(...snapshot.cards)
+    if (allowSession && !allowSession(sessionId, snapshot)) continue
+    for (const row of snapshot.rows) rows.push(row)
+    for (const card of snapshot.cards) cards.push(card)
     if (Number.isSafeInteger(snapshot.cursor) && snapshot.cursor > cursor) cursor = snapshot.cursor
   }
   return { version: 1, source, cursor, rows, cards }
 }
 
 /** 桌面读接口只需要 read()；给出与会话分区同形状的只读适配器。 */
-export function openSourceArchive({ root, source, io = fs } = {}) {
-  return { read: () => readSourceArchive({ root, source, io }) }
+export function openSourceArchive({ root, source, io = fs, allowSession } = {}) {
+  return { read: () => readSourceArchive({ root, source, io, allowSession }) }
 }

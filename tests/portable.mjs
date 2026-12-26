@@ -160,9 +160,19 @@ if (baseline) {
   assert.equal(receipts.at(-1).stage,'acknowledged'); assert.equal(receipts.at(-1).key,'fixture')
   const dedupe=exchange.runExchangeRound({root,now:1000,enabled:true})
   assert.equal(dedupe.taken,0); assert.equal(dedupe.acknowledged,0)
+  // 018 口径变更：收件只认 qq->dsh。此样本混合坏方向与正确方向，坏方向只计
+  // rejected、不写 acknowledged、不污染 errors；limit:1 仍只确认一个有效包。
   for(let i=0;i<60;i++) writeFileSync(join(root,'exchange','inbox',`filler-${i}.json`),JSON.stringify({key:`filler-${i}`,dir:'bad',day:'1970-01-01',at:1000,invalid:true}))
+  writeFileSync(join(root,'exchange','inbox','wrong-direction.json'),JSON.stringify({key:'wrong-direction',dir:'dsh->qq',day:'1970-01-01',at:1000}))
+  for(let i=0;i<2;i++) writeFileSync(join(root,'exchange','inbox',`z-bounded-${i}.json`),JSON.stringify({key:`z-bounded-${i}`,dir:'qq->dsh',day:'1970-01-01',at:2000+i}))
   const bounded=exchange.runExchangeRound({root,now:1000,enabled:true,limit:1})
-  assert.ok(bounded.acknowledged>=1)
+  assert.equal(bounded.errors.length,0,'坏方向不能污染有效轮次')
+  assert.ok(bounded.rejected>=61,'坏方向与坏包计入 rejected')
+  assert.equal(bounded.taken,1,'limit:1 最多领取一个有效包')
+  assert.equal(bounded.acknowledged,1,'正确方向在 limit:1 内完成一个')
+  const boundedReceipts=readFileSync(join(root,'exchange','receipts.jsonl'),'utf8').trim().split('\n').map(JSON.parse)
+  assert.equal(boundedReceipts.some(r=>r.key==='wrong-direction' && r.stage==='acknowledged'),false,'坏方向零 acknowledged 回执')
+  assert.equal(boundedReceipts.filter(r=>r.key.startsWith('z-bounded-') && r.stage==='acknowledged').length,1)
 
   // Nightly never probes a hard-coded export directory. Explicit overrides and tasks still work.
   const nightly = await mod('orbit/nightly')

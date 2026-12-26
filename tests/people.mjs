@@ -405,15 +405,19 @@ if (baseline) {
   // 守卫是纯检查：以上调用都不改库
   assert.deepEqual(get(DUP1), d1Snap); assert.deepEqual(get(OWNER), ownerSelfSnap)
   // 真正走 /edit 路由：拒绝时原卡丝毫不动；允许时提交的别名也要过滤，不能借编辑把主人称呼/他人名字挂上去
-  res = await api('edit?scope=self', 409, { id: DUP1, title: 'boss', impression: '不应写入' })
+  const readRevision = async () => (await api('node?scope=self&id='+encodeURIComponent(DUP1))).node.editRevision
+  const expectedRevision = await readRevision()
+  assert.match(expectedRevision,/^[a-f0-9]{32}$/)
+  res = await api('edit?scope=self', 409, { id: DUP1, expectedRevision, title: 'boss', impression: '不应写入' })
   assert.equal(res.error, 'owner-alias'); assert.deepEqual(get(DUP1), d1Snap)
-  res = await api('edit?scope=self', 409, { id: DUP1, title: '小澄', impression: '不应写入' })
+  res = await api('edit?scope=self', 409, { id: DUP1, expectedRevision, title: '小澄', impression: '不应写入' })
   assert.equal(res.error, 'name-conflict'); assert.deepEqual(get(DUP1), d1Snap)
-  res = await api('edit?scope=self', 200, { id: DUP1, aliases: ['宁宁一号', '老大', '头儿', 'BOSS', '小澄', '阿青', '新友'] })
+  res = await api('edit?scope=self', 200, { id: DUP1, expectedRevision, aliases: ['宁宁一号', '老大', '头儿', 'BOSS', '小澄', '阿青', '新友'] })
   assert.equal(res.ok, true)
   assert.deepEqual(get(DUP1).aliases, ['宁宁一号', '新友'], 'route filters reserved/other-person aliases')
   assert.equal(get(DUP1).title, '阿宁'); assert.equal(get(DUP1).text, d1Snap.text); assert.equal(get(DUP1).impression, d1Snap.impression)
-  res = await api('edit?scope=self', 200, { id: DUP1, aliases: ['再次新称'] })
+  await api('edit?scope=self', 409, { id: DUP1, expectedRevision, aliases: ['旧稿'] })
+  res = await api('edit?scope=self', 200, { id: DUP1, expectedRevision:await readRevision(), aliases: ['再次新称'] })
   assert.equal(res.ok, true)
   assert.deepEqual(get(DUP1).aliases, ['宁宁一号', '新友', '再次新称'], 'route only appends allowed aliases and keeps prior ones')
 

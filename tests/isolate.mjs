@@ -15,7 +15,7 @@ for (const [k,sub] of Object.entries({DSH_ROOM_DIR:'房间 room',QQ_BRIDGE_ROOT:
   mkdirSync(dir); assert.equal(realpathSync(dir),dir); process.env[k]=dir
 }
 const baseline = false // Only the public release is tested here.
-if (!baseline && basename(process.argv[1]) === 'integration.mjs') process.env.MEMORY_BRAIN_DISPLAY_NAME = '星[图]+(甲)'
+if (!baseline && basename(process.argv[1] || '') === 'integration.mjs') process.env.MEMORY_BRAIN_DISPLAY_NAME = '星[图]+(甲)'
 const pkg = join(root, 'dsh-memory-brain')
 assert.equal(realpathSync(pkg),pkg)
 assert.ok(!existsSync(join(home,'memory-brain')))

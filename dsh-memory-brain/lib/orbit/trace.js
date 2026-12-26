@@ -6,13 +6,15 @@
  * 供面板显示「被检索过几次」；同时真的被检索进上下文的那几条会记一次唤回（uses+1），
  * 所以卡片上的「调用次数」会随着检索往上走，但不会让已经散去的记忆复活。
  */
-import { mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
+import { withFileLease, replaceVerified } from './file-transaction.js'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { ROOT, touchAtom, getAtom } from './store.js'
 import { sessionBinding, isChatKey } from './chat-map.js'
 import { visibleTo } from './scope.js'
 import { modelMemory } from './model-memory.js'
+import { traceProjectRevision } from './projects.js'
 
 function valid(sid,scope,chatKey) {
   return !!sid && (scope === 'self' ? chatKey === '' : scope === 'her' && isChatKey(chatKey))
@@ -25,7 +27,9 @@ function revision(id,scope,chatKey) {
   const a = getAtom(id)
   const live = visibleTo(a,{scope,chatKey}) && modelMemory(a)
   if (!live) return null
-  return createHash('sha256').update(JSON.stringify([a.editedAt,live.level,live.title,live.text,live.impression,live.keywords])).digest('hex')
+  const project=scope==='self'?traceProjectRevision(a):''
+  if (project===null) return null
+  return createHash('sha256').update(JSON.stringify([project,a.editedAt,live.level,live.title,live.text,live.impression,live.keywords])).digest('hex')
 }
 
 const COUNTS_PATH = join(ROOT, 'recall-counts.json')
@@ -40,51 +44,68 @@ const AUTO_TOUCH_GAP = 6 * 60 * 60 * 1000
 // atomId -> 上次自动记唤回的时间（只在内存里，重启后重新计时即可）
 const autoTouched = new Map()
 const EVENT_KEEP = 40
-const SEEN_KEEP = 4000
 
 /** 内存里的轨迹事件：scope -> 最近的若干轮 */
 const events = new Map()
-/** 去重键 -> 1（只保留最近 SEEN_KEEP 条，防止无限长） */
-const seen = new Map()
 /** sessionId -> 当前轮次（由 capture 在 turn/start 时写入，用于同一轮内对齐） */
 const turns = new Map()
-/** atomId -> 接入后累计被检索次数；本进程内的写入也先记这里 */
+/** Counters are a read cache, not a deferred write queue. */
 let counts = new Map()
-let loaded = false
-let dirty = false
+let revisionOnDisk
+const stamp = path => {
+  const st = statSync(path,{bigint:true,throwIfNoEntry:false})
+  return st ? [st.dev,st.ino,st.size,st.mtimeNs,st.ctimeNs].join(':') : 'missing'
+}
+function readObject(file, fallback) {
+  try {
+    const raw = JSON.parse(readFileSync(file,'utf8'))
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error('bad-record')
+    return raw
+  } catch (error) { if (error.code === 'ENOENT') return fallback; throw error }
+}
+function readCounts() {
+  const raw = readObject(COUNTS_PATH,{version:1, counts:{}, seen:[]})
+  if ((raw.version !== undefined && raw.version !== 1) || !raw.counts || typeof raw.counts !== 'object' || Array.isArray(raw.counts) ||
+      ('seen' in raw && !Array.isArray(raw.seen)) || (raw.seen ?? []).some(k => typeof k !== 'string' || !k)) throw Error('bad-ledger')
+  const table = new Map()
+  for (const [id,n] of Object.entries(raw.counts)) {
+    if (!id || !Number.isSafeInteger(n) || n < 0) throw Error('bad-counter')
+    table.set(id,n)
+  }
+  return {raw, table}
+}
 
 function load() {
-  if (loaded) return
-  loaded = true
   try {
-    const raw = JSON.parse(readFileSync(COUNTS_PATH, 'utf8'))
-    if (raw && typeof raw.counts === 'object' && raw.counts) {
-      counts = new Map(Object.entries(raw.counts).filter(([, v]) => Number.isFinite(Number(v))))
+    const rev = stamp(COUNTS_PATH)
+    if (rev === revisionOnDisk) return true
+    const {table} = readCounts()
+    if (rev !== stamp(COUNTS_PATH)) return false
+    counts = table; revisionOnDisk = rev
+    return true
+  } catch { return false }
+}
+
+// Preserve all surviving v1 dedupe keys. Dropping the oldest key after 4,000
+// hits would make a delayed replay indistinguishable from a new observation.
+function commitHits(roundKey, candidates, waitMs) {
+  return withFileLease(COUNTS_PATH, () => {
+    const rev = stamp(COUNTS_PATH)
+    const {raw,table} = readCounts(), seen = new Set(raw.seen), added = []
+    for (const id of candidates) {
+      const key = roundKey + '|' + id
+      if (seen.has(key)) continue
+      const n = (table.get(id) ?? 0) + 1
+      if (!Number.isSafeInteger(n)) throw Error('count-overflow')
+      seen.add(key); table.set(id,n); added.push(id)
     }
-    if (raw && Array.isArray(raw.seen)) for (const key of raw.seen) seen.set(key, 1)
-  } catch {}
-}
-
-function snapshotSeen() {
-  while (seen.size > SEEN_KEEP) {
-    const oldest = seen.keys().next()
-    if (oldest.done) break
-    seen.delete(oldest.value)
-  }
-  return Array.from(seen.keys())
-}
-
-/** 只落盘计数与去重键。失败不抛：轨迹功能不能把聊天拖下水。 */
-function save() {
-  if (!dirty) return
-  try {
-    mkdirSync(ROOT, { recursive: true })
-    const body = JSON.stringify({ version: 1, updatedAt: Date.now(), counts: Object.fromEntries(counts), seen: snapshotSeen() })
-    const tmp = COUNTS_PATH + '.tmp'
-    writeFileSync(tmp, body)
-    renameSync(tmp, COUNTS_PATH)
-    dirty = false
-  } catch {}
+    if (added.length) {
+      const data = JSON.stringify({...raw,version:1,updatedAt:Date.now(),counts:Object.fromEntries(table),seen:[...seen]})
+      replaceVerified(COUNTS_PATH,data,{beforeRename:()=>stamp(COUNTS_PATH)===rev})
+    }
+    counts = table; revisionOnDisk = stamp(COUNTS_PATH)
+    return added
+  },{waitMs})
 }
 
 export function setCurrentTurn(sessionId, turn) {
@@ -116,33 +137,29 @@ function autoGapOk(id, at) {
   return true
 }
 
-export function noteRecall({ sessionId, scope, chatKey = '', turn, source = 'tool', ids = [], at = Date.now() } = {}) {
-  load()
+export function noteRecall({ sessionId, scope, chatKey = '', turn, source = 'tool', ids = [], at = Date.now() } = {}, waitMs = 100) {
   const sid = String(sessionId ?? '')
   const resolved = Number.isSafeInteger(turn) ? turn : currentTurn(sid)
   const cleanScope = scope === 'self' || scope === 'her' ? scope : ''
-  if (!valid(sid,cleanScope,chatKey) || !Number.isSafeInteger(resolved)) return null
+  if (!valid(sid,cleanScope,chatKey) || !Number.isSafeInteger(resolved) || resolved < 0) return null
   const unique = Array.from(new Set(ids.filter((id) => typeof id === 'string' && id)))
   const revisions = new Map(unique.map(id => [id,revision(id,scope,chatKey)]))
   if (!unique.length) return null
   const roundKey = roundId(cleanScope,chatKey,sid,resolved)
   const scopeEvents = events.get(cleanScope) ?? []
   let event = scopeEvents.find((item) => item.key === roundKey)
-  const added = []
-  for (const id of unique) {
-    const key = roundKey + '|' + id
-    if (!revisions.get(id) || seen.has(key)) continue
-    seen.set(key, 1)
-    counts.set(id, (counts.get(id) ?? 0) + 1)
-    added.push(id)
-  }
+  const candidates = unique.filter(id=>revisions.get(id))
+  if (!candidates.length) return null
+  let added
+  try { added = commitHits(roundKey,candidates,waitMs) }
+  catch (error) { return {ok:false,code:error.code === 'EBUSY' ? 'busy' : 'unconfirmed',retryable:true,
+    ...(error.code ? { ioCode:error.code, operation:error.syscall } : {})} }
   if (!added.length) {
     if (!event || !unique.some(id => event.ids.includes(id) && revisions.get(id))) return null
     if (event.source === 'none') event.source = source
     else if (event && source !== event.source) event.source = 'both'
     return null
   }
-  dirty = true
   if (!event) {
     event = { sid, revisions:new Map(), key: roundKey, scope: cleanScope, origin: chatKey ? 'qq' : 'desktop', chatKey: chatKey || '', turn: resolved, source, at, ids: [], repliedAt: 0, endedAt: 0 }
     scopeEvents.push(event)
@@ -163,9 +180,41 @@ export function noteRecall({ sessionId, scope, chatKey = '', turn, source = 'too
   event.ids = event.ids.concat(added)
   // 同一轮后到的命中也要能播出来：把开始时间交回调用方，由它决定是否重播。
   events.set(cleanScope, scopeEvents.slice(-EVENT_KEEP))
-  save()
-  return { key: roundKey, added, ids: event.ids, at: event.at, replay: added.length !== event.ids.length }
+  return { ok:true, key: roundKey, added, ids: event.ids, at: event.at, replay: added.length !== event.ids.length }
 }
+
+// Do not block the Host event loop on another process. Keep the original turn,
+// viewer and content revisions, not the next live turn, across bounded retries.
+// A failed/uncertain receipt can be replayed by the same key after restart.
+const outstanding = new Set()
+export function recordRecall(input) {
+  const item = { ...input, turn:input.turn ?? currentTurn(input.sessionId), at:input.at ?? Date.now(), ids:[...input.ids] }
+  const first = noteRecall(item,0)
+  if (first?.code !== 'busy') return Promise.resolve(first)
+  const original = new Map(item.ids.map(id => [id, revision(id,item.scope,item.chatKey ?? '')]))
+  const work = (async () => {
+    let result = first
+    const deadline = performance.now()+5000
+    for (let retry=0; retry<100 && performance.now()<deadline; retry++) {
+      const delay = Math.min(85,10+retry*4) + Math.floor(Math.random()*17)
+      await new Promise(resolve=>setTimeout(resolve,delay))
+      item.ids = item.ids.filter(id => original.get(id) && original.get(id) === revision(id,item.scope,item.chatKey ?? ''))
+      if (!item.ids.length || !valid(item.sessionId,item.scope,item.chatKey ?? '')) return {ok:false,code:'changed'}
+      result = noteRecall(item,0)
+      if (result?.code !== 'busy') return result
+    }
+    return result
+  })()
+  outstanding.add(work)
+  work.then(()=>outstanding.delete(work),()=>outstanding.delete(work))
+  return work
+}
+export function trackRecall(input) {
+  recordRecall(input).then(receipt=>{
+    if (receipt?.ok === false) console.warn('[memory-brain] 计数未确认：',receipt.code)
+  },()=>console.warn('[memory-brain] 计数未确认'))
+}
+export async function settleRecalls() { await Promise.allSettled([...outstanding]) }
 
 /**
  * 一轮开始了，但还没检索到任何东西。
@@ -260,6 +309,15 @@ export function readTrace(scope, { limit = 6, chatKey = '', origin = '' } = {}) 
   return { ok: true, events: list, counts: countsOut }
 }
 
+function updatePending(update) {
+  return withFileLease(PENDING_PATH, () => {
+    const rev = stamp(PENDING_PATH), table = readObject(PENDING_PATH,{})
+    const result = update(table)
+    if (result !== undefined) replaceVerified(PENDING_PATH, JSON.stringify(table),{beforeRename:()=>stamp(PENDING_PATH)===rev})
+    return result ?? null
+  })
+}
+
 /** 桥接侧写入的待领取记录：聊天键 → 这一轮实际交付的命中 ID。 */
 export function notePending({ chatKey, ids = [], source = 'look' } = {}) {
   const key = String(chatKey ?? '')
@@ -267,15 +325,10 @@ export function notePending({ chatKey, ids = [], source = 'look' } = {}) {
   const unique = Array.from(new Set(ids.filter((id) => typeof id === 'string' && id)))
   if (!unique.length) return false
   try {
-    mkdirSync(ROOT, { recursive: true })
-    const file = PENDING_PATH
-    let table = {}
-    try { table = JSON.parse(readFileSync(file, 'utf8')) || {} } catch {}
-    table[key] = { ids: unique.slice(0, 20), source, at: Date.now() }
-    const tmp = file + '.' + process.pid + '.tmp'
-    writeFileSync(tmp, JSON.stringify(table))
-    renameSync(tmp, file)
-    return true
+    return updatePending(table=>{
+      table[key] = { ids: unique.slice(0, 20), source, at: Date.now() }
+      return true
+    })
   } catch {
     return false
   }
@@ -286,13 +339,11 @@ export function takePending(chatKey, { maxAge = 10 * 60000, now = Date.now() } =
   const key = String(chatKey ?? '')
   if (!isChatKey(key)) return null
   try {
-    const table = JSON.parse(readFileSync(PENDING_PATH, 'utf8'))
-    const entry = table && table[key]
+    const entry = updatePending(table=>{
+      if (!Object.hasOwn(table,key)) return undefined
+      const item=table[key]; delete table[key]; return item
+    })
     if (!entry) return null
-    delete table[key]
-    const tmp = PENDING_PATH + '.' + process.pid + '.tmp'
-    writeFileSync(tmp, JSON.stringify(table))
-    renameSync(tmp, PENDING_PATH)
     // 太旧的不算：提示词可能根本没投出去，别拿它去点亮下一轮
     if (!Number.isFinite(Number(entry.at)) || now < Number(entry.at) || now - Number(entry.at) > maxAge || !Array.isArray(entry.ids)) return null
     return { ...entry, ids: entry.ids.filter(id => typeof id === 'string' && id).slice(0,20) }
@@ -323,5 +374,5 @@ export function traceSummary() {
 }
 
 export function flushTrace() {
-  save()
+  return load()
 }
